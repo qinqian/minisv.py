@@ -1,0 +1,253 @@
+import random
+
+import pysam
+import pytest
+
+from minisv.trio_c3_only import group_calls, review_deletion
+
+
+def fixture(tmp_path, parent_alt=False, short_child=False, chrom="chr1"):
+    bases = random.Random(17).choices("ACGT", k=1000)
+    sequence = "".join(bases)
+    reference = tmp_path / "ref.fa"
+    reference.write_text(f">{chrom}\n{sequence}\n")
+    pysam.faidx(str(reference))
+    bams = {}
+    for role in ("C", "F", "M"):
+        path = tmp_path / f"{role}.bam"
+        with pysam.AlignmentFile(
+            path, "wb", header={"SQ": [{"SN": chrom, "LN": 1000}]}
+        ) as bam:
+            for i in range(12):
+                alt = (role == "C" and i < 5) or (parent_alt and role == "F" and i == 0)
+                read = pysam.AlignedSegment()
+                read.query_name = f"{role}{i}"
+                read.reference_id = 0
+                read.reference_start = 350 if short_child and role == "C" else 0
+                read.mapping_quality = 60
+                read.flag = 16 if i % 2 else 0
+                if short_child and role == "C":
+                    read.cigartuples = [(0, 200)]
+                    aligned = sequence[350:550]
+                elif alt:
+                    read.cigartuples = [(0, 401), (2, 60), (0, 539)]
+                    aligned = sequence[:401] + sequence[461:]
+                else:
+                    read.cigartuples = [(0, 1000)]
+                    aligned = sequence
+                read.query_sequence = aligned
+                bam.write(read)
+        pysam.index(str(path))
+        bams[role] = str(path)
+    return str(reference), bams
+
+
+def calls(chrom="chr1"):
+    return [
+        dict(
+            event_id=f"child.C3.{i}",
+            sample="child",
+            chrom=chrom,
+            pos0=400,
+            length=60,
+            type="DEL",
+            basis="REFERENCE",
+            record_ids=[f"caller{i}"],
+            compatible_local_event_ids=[],
+        )
+        for i in (1, 2)
+    ]
+
+
+def test_two_callers_become_one_high_confidence_event(tmp_path):
+    groups = group_calls(calls())
+    assert len(groups) == 1
+    ref, bams = fixture(tmp_path)
+    result = review_deletion((next(iter(groups.values())), ref, bams, 0.08, "family"))
+    assert result["tier"] == "HIGH_CONFIDENCE_CANDIDATE", result["flank_recheck"]
+    assert result["c3_record_ids"] == ["caller1", "caller2"]
+    assert result["flank_recheck"]["C"]["alt_specific"] == 5
+    assert result["flank_recheck"]["F"]["ref_specific"] == 12
+
+
+def test_local_match_suppresses_duplicate_c3_only_event():
+    rows = calls()
+    rows[0]["compatible_local_event_ids"] = ["local.1"]
+    assert group_calls(rows) == {}
+
+
+def test_nearby_caller_representations_share_one_event():
+    rows = calls()
+    rows[1]["pos0"] += 4
+    rows[1]["length"] -= 5
+    groups = group_calls(rows)
+    assert len(groups) == 1
+    assert len(next(iter(groups.values()))) == 2
+    rows[1]["compatible_local_event_ids"] = ["local.1"]
+    assert group_calls(rows) == {}
+
+
+def test_parent_alt_support_prevents_high_confidence(tmp_path):
+    ref, bams = fixture(tmp_path, parent_alt=True)
+    result = review_deletion((calls(), ref, bams, 0.08, "family"))
+    assert result["tier"] == "INSUFFICIENT_OR_CONFLICTING_EVIDENCE"
+    assert "PARENT_TARGET_AFTER_FLANK_RECHECK" in result["audit_flags"]
+
+
+def test_nonspanning_child_reads_do_not_count(tmp_path):
+    ref, bams = fixture(tmp_path, short_child=True)
+    result = review_deletion((calls(), ref, bams, 0.08, "family"))
+    assert result["flank_recheck"]["C"]["depth"] == 0
+    assert result["tier"] != "HIGH_CONFIDENCE_CANDIDATE"
+
+
+def test_sex_chromosome_requires_ploidy_review(tmp_path):
+    ref, bams = fixture(tmp_path, chrom="chrX")
+    result = review_deletion((calls("chrX"), ref, bams, 0.08, "family"))
+    assert result["tier"] == "INSUFFICIENT_OR_CONFLICTING_EVIDENCE"
+    assert "PLOIDY_NOT_VALIDATED" in result["audit_flags"]
+
+
+def test_concrete_deletion_must_match_reference(tmp_path):
+    ref, bams = fixture(tmp_path)
+    records = calls()
+    records[0].update(ref="AC", alt="A")
+    result = review_deletion((records, ref, bams, 0.08, "family"))
+    assert "DELETION_REPRESENTATION_UNRESOLVED" in result["audit_flags"]
+
+
+@pytest.mark.parametrize(
+    "change", ["sample", "chrom", "type", "basis", "position", "local"]
+)
+def test_cannot_mix_deletion_jobs(tmp_path, change):
+    ref, bams = fixture(tmp_path)
+    rows = calls()
+    field, value = {
+        "sample": ("sample", "sibling"),
+        "chrom": ("chrom", "chr2"),
+        "type": ("type", "INS"),
+        "basis": ("basis", "PARENT_ALLELE"),
+        "position": ("pos0", 500),
+        "local": ("compatible_local_event_ids", ["local.1"]),
+    }[change]
+    rows[1][field] = value
+    with pytest.raises(ValueError, match="cluster"):
+        review_deletion((rows, ref, bams, 0.08, "family"))
+
+
+def test_deletion_target_tie_blocks_confidence(tmp_path):
+    ref, bams = fixture(tmp_path)
+    with pysam.FastaFile(ref) as source:
+        seq = source.fetch("chr1")
+    path = tmp_path / "partial.bam"
+    with pysam.AlignmentFile(bams["M"]) as src, pysam.AlignmentFile(
+        path, "wb", template=src
+    ) as dst:
+        for i, read in enumerate(src):
+            if i == 0:
+                read.query_sequence = seq[:401] + seq[431:]
+                read.cigarstring = "401M30D569M"
+            dst.write(read)
+    pysam.index(str(path))
+    bams["M"] = str(path)
+    result = review_deletion((calls(), ref, bams, 0.08, "family"))
+    assert result["flank_recheck"]["M"]["alt_specific"] == 0
+    assert result["flank_recheck"]["M"]["target_names"] == ["M0"]
+    assert "PARENT_TARGET_AFTER_FLANK_RECHECK" in result["audit_flags"]
+
+
+def test_deletion_length_boundaries():
+    rows = [dict(calls()[0], length=n, pos0=n * 100) for n in [29, 30, 49, 50]]
+    assert [key[-1] for key in group_calls(rows, minimum=30)] == [30, 49, 50]
+    assert [key[-1] for key in group_calls(rows)] == [50]
+
+
+@pytest.mark.parametrize("kind", ["DEL", "INS"])
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "alias",
+        "duplicate",
+        "missing_seq",
+        "mapq",
+        "low_depth",
+        "one_strand",
+        "wrong_sample",
+        "edge",
+        "rate",
+    ],
+)
+def test_shared_trio_evidence_gates(tmp_path, kind, problem):
+    if kind == "DEL":
+        job = [calls(), *fixture(tmp_path), 0.08, "family"]
+        review = review_deletion
+    else:
+        from minisv.trio_insertion import review_insertion
+        from tests.test_trio_insertion import fixture as insertion
+
+        job = list(insertion(tmp_path))
+        review = review_insertion
+    bams = job[2]
+    if problem == "alias":
+        alias = tmp_path / "alias.bam"
+        alias.hardlink_to(bams["M"])
+        bams["F"] = str(alias)
+        with pytest.raises(ValueError, match="Distinct BAM"):
+            review(job)
+        return
+    if problem == "rate":
+        job[-2] = float("nan")
+        with pytest.raises(ValueError, match="error rate"):
+            review(job)
+        return
+    if problem == "edge":
+        for row in job[0] if kind == "DEL" else [job[0]]:
+            row["pos0"] = 10
+        assert "REFERENCE_INTERVAL_UNAVAILABLE" in review(job)["audit_flags"]
+        return
+    role = "M" if problem == "low_depth" else "C"
+    path = tmp_path / "changed.bam"
+    with pysam.AlignmentFile(bams[role]) as src:
+        header = src.header.to_dict()
+        if problem == "wrong_sample":
+            header["RG"] = [dict(ID="rg", SM="sibling")]
+        with pysam.AlignmentFile(path, "wb", header=header) as dst:
+            for i, read in enumerate(src):
+                if problem == "low_depth" and i >= 9:
+                    break
+                if problem == "missing_seq":
+                    read.query_sequence = None
+                elif problem == "mapq":
+                    read.mapping_quality = 255
+                elif problem == "duplicate":
+                    dst.write(read)
+                elif problem == "one_strand":
+                    read.flag = 0
+                dst.write(read)
+    pysam.index(str(path))
+    bams[role] = str(path)
+    if problem == "wrong_sample":
+        with pytest.raises(ValueError, match="sample mismatch"):
+            review(job)
+        return
+    result = review(job)
+    assert result["tier"] != "HIGH_CONFIDENCE_CANDIDATE"
+    if problem == "low_depth":
+        assert "PARENT_FLANK_DEPTH_LT_MIN" in result["audit_flags"]
+    elif problem == "one_strand":
+        assert "SINGLE_STRAND_SUPPORT" in result["audit_flags"]
+    else:
+        assert result["flank_recheck"]["C"]["depth"] == 0
+
+
+def test_concrete_deletion_matches_and_preserves_input_bytes(tmp_path):
+    ref, bams = fixture(tmp_path)
+    with pysam.FastaFile(ref) as fasta:
+        allele = fasta.fetch("chr1", 400, 461)
+    rows = calls()
+    rows[0].update(ref=allele, alt=allele[0])
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    result = review_deletion((rows, ref, bams, 0.08, "family"))
+    assert result["tier"] == "HIGH_CONFIDENCE_CANDIDATE"
+    assert result["delta"] == -60
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before

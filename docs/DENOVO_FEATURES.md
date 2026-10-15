@@ -202,3 +202,73 @@ interpreting high-confidence calls.
 
 Run `python -m pytest tests/test_trio_parent_genotypes.py -q` to compare
 the indexed +60 bp example against its complete homozygous control.
+
+## F04 | Reference-relative deletion and insertion review
+
+Use these Python functions on C3 records that have already passed read-local
+filtering. Supply one family at a time. They return dictionaries and open
+indexed inputs for reading. They do not generate caller records or run the
+end-to-end pipeline.
+
+### Inputs and API
+
+Each record has a child `sample`, `chrom`, zero-based VCF anchor `pos0`,
+`type`, positive absolute `length`, `basis="REFERENCE"`, `event_id` and
+`record_ids`. Use `compatible_local_event_ids` for links from the F03 sweep.
+Pass the original `ref` and `alt` strings. A symbolic `<DEL>` may use a
+single anchor or N. A concrete DEL retains the left anchor. A concrete
+INS extends REF with the inserted sequence. Symbolic INS cannot pass.
+
+```python
+from minisv.trio_c3_only import group_calls, review_deletion
+from minisv.trio_insertion import review_insertion
+
+bams = {"C": "child.bam", "F": "father.bam", "M": "mother.bam"}
+haps = {k: {"fasta": f"{k}.fa", "paf": f"{k}.paf"}
+        for k in ("F0", "F1", "M0", "M1")}
+
+def review_records(records, minimum=50):
+    records = list(records)
+    for group in group_calls(records, minimum=minimum).values():
+        yield review_deletion((group, "ref.fa", bams, 0.08, "family"))
+    for row in records:
+        if (row["type"] == "INS" and row["basis"] == "REFERENCE"
+                and row["length"] >= minimum):
+            yield review_insertion((row, "ref.fa", bams, haps, 0.08, "family"))
+```
+
+The dispatch cutoff is inclusive. Use 50 bp for SVs or 30 bp to include
+30–49 bp indels. The low-level review functions accept events from 30 bp.
+Supply three distinct indexed BAMs, an indexed reference FASTA and, for
+insertions, four indexed parental haplotype FASTAs with assembly-to-reference
+PAFs containing minimap2 `cs:Z:` tags. Verify parental roles and assembly
+provenance externally. BAM sample tags, when present, must identify distinct
+samples and agree with the child ID. A missing index is an input error.
+
+### Evidence and limitations
+
+* DEL clusters use the same child and chromosome, both breakpoints within
+  20 bp of the representative and length ratio at least 0.8. A local
+  association suppresses the entire duplicate cluster. Compare the reference
+  and deletion templates, requiring three reference-specific reads in each
+  parent. This measures reference support without establishing both parental
+  genotypes. No TRGT genotype is inferred from depth.
+* INS requires one unambiguous spanning projection per parental haplotype.
+  Reusing a single source contig cannot establish two paths. Identical
+  sequences from distinct paths count once per parent. Require three
+  discriminating reads per distinct sequence with a five-edit advantage
+  over the other haplotype when distinct. Readability can use 200, 500,
+  1000, 2000 or 5000 bp flanks. Target testing always uses 200 bp per side.
+  Linked insertions carry `POSSIBLE_LOCAL_DUPLICATE` for reconciliation.
+* Both paths require concrete reference flanks, MAPQ 20–254, at least three
+  distinct child molecules across both strands with a ten-edit advantage,
+  and ten spanning molecules per parent. A parental target match within the
+  error limit, including a tie, blocks high confidence. The error fraction
+  uses edits divided by projected read length. Candidate confidence applies
+  only to human autosomes. A candidate still needs biological validation.
+
+Run the indexed synthetic regressions from the repository root with
+
+```bash
+python -m pytest tests/test_trio_c3_only.py tests/test_trio_insertion.py -q
+```
