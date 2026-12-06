@@ -322,9 +322,12 @@ def write_vcf(opt, input):
                 sep="\t",
             )
         else:
+            # CIGAR DEL uses a zero-based half-open interval. Its start is the VCF
+            # position of the preceding base, including the virtual anchor at 0.
+            vcf_pos = t[1] if type == "DEL" and not is_bp else t[1] + 1
             print(
                 t[0],
-                t[1] + 1,
+                vcf_pos,
                 id0,
                 "N",
                 f"<{type}>",
