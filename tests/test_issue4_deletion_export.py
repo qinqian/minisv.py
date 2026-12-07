@@ -1,5 +1,6 @@
 """Issue #4 regression tests for the genvcf export of merged MSV records."""
 
+import pysam
 import pytest
 from click.testing import CliRunner
 
@@ -84,7 +85,7 @@ def test_equivalent_50bp_cigar_and_split_deletions_export_the_same_span():
     # Both MSV inputs specify a 50 bp deletion. Their first coordinates use different bases.
     records = genvcf(
         "chr1\t200\t250\t.\t3\t+\tSVTYPE=DEL;SVLEN=-50",
-        "chr1\t199\t>>\tchr1\t250\t.\t3\t+\tSVTYPE=DEL;SVLEN=-50;qgap=0",
+        "chr1\t199\t>>\tchr1\t250\t.\t3\t+\tSVTYPE=DEL;SVLEN=-50;qgap=2",
     )
     assert len(records) == 2
     for record in records:
@@ -112,3 +113,64 @@ def test_breakend_pair_preserves_both_mate_positions():
     assert (right[0], right[1], right[4]) == ("chr2", "301", "]chr1:101]N")
     assert info_fields(left[7])["MATEID"] == right[2]
     assert info_fields(right[7])["MATEID"] == left[2]
+
+
+def index_genvcf(tmp_path, *records):
+    result = CliRunner().invoke(
+        cli, ["genvcf", "-"], input="\n".join(records) + "\n", catch_exceptions=False
+    )
+    assert result.exit_code == 0, result.output
+    vcf = tmp_path / "calls.vcf"
+    vcf.write_text(result.output)
+    compressed = pysam.tabix_index(str(vcf), preset="vcf")
+    return pysam.TabixFile(compressed, parser=pysam.asTuple())
+
+
+def test_same_start_records_can_be_indexed_with_their_original_ids(tmp_path):
+    # merge may emit an insertion before a CIGAR deletion at the same raw start.
+    records = [
+        "chr1\t99\t99\t.\t3\t+\tSVTYPE=INS;SVLEN=50",
+        "chr1\t100\t100\t.\t3\t+\tSVTYPE=INS;SVLEN=60",
+        "chr1\t100\t>>\tchr1\t160\t.\t3\t+\tSVTYPE=DEL;SVLEN=-61;qgap=0",
+        "chr1\t100\t150\t.\t3\t+\tSVTYPE=DEL;SVLEN=-50",
+        "chr1\t100\t170\t.\t3\t+\tSVTYPE=DEL;SVLEN=-70",
+        "chr1\t101\t151\t.\t3\t+\tSVTYPE=DEL;SVLEN=-50",
+        "chr2\t101\t151\t.\t3\t+\tSVTYPE=DEL;SVLEN=-50",
+    ]
+    with index_genvcf(tmp_path, *records) as indexed:
+        assert [(row[1], row[2]) for row in indexed.fetch("chr1")] == [
+            ("100", "ins_1"),
+            ("100", "del_2"),
+            ("100", "del_3"),
+            ("101", "ins_2"),
+            ("101", "del_1"),
+            ("101", "del_4"),
+        ]
+        assert [(row[1], row[2]) for row in indexed.fetch("chr2")] == [("101", "del_5")]
+
+
+def test_same_start_deletion_preserves_paired_breakend_ids_and_coordinates():
+    deletion, left, right = genvcf(
+        "chr1\t100\t>>\tchr2\t300\t.\t3\t+\tSVTYPE=BND",
+        "chr1\t100\t150\t.\t3\t+\tSVTYPE=DEL;SVLEN=-50",
+    )
+    assert (deletion[1], deletion[2]) == ("100", "del_1")
+    assert (left[0], left[1], left[2]) == ("chr1", "101", "bnd_1_1")
+    assert (right[0], right[1], right[2]) == ("chr2", "301", "bnd_1_2")
+    assert info_fields(left[7])["MATEID"] == right[2]
+    assert info_fields(right[7])["MATEID"] == left[2]
+
+
+def test_cigar_deletion_at_remote_breakend_can_be_indexed(tmp_path):
+    with index_genvcf(
+        tmp_path,
+        "chr1\t100\t>>\tchr2\t300\t.\t3\t+\tSVTYPE=BND",
+        "chr2\t300\t450\t.\t3\t+\tSVTYPE=DEL;SVLEN=-150",
+    ) as indexed:
+        (primary,) = indexed.fetch("chr1")
+        deletion, mate = indexed.fetch("chr2")
+        assert (primary[1], primary[2], primary[4]) == ("101", "bnd_1_1", "N[chr2:301[")
+        assert (deletion[1], deletion[2], deletion[4]) == ("300", "del_1", "<DEL>")
+        assert (mate[1], mate[2], mate[4]) == ("301", "bnd_1_2", "]chr1:101]N")
+        assert info_fields(primary[7])["MATEID"] == mate[2]
+        assert info_fields(mate[7])["MATEID"] == primary[2]
