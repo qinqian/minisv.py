@@ -6,6 +6,8 @@ import gzip
 import math
 import re
 from dataclasses import dataclass
+from itertools import groupby
+from operator import itemgetter
 from typing import Optional
 
 from .eval import gc_parse_sv, iit_index, iit_overlap, iit_sort_copy
@@ -233,6 +235,22 @@ def write_vcf(opt, input):
     print('##ALT=<ID=BND,Description="Breakend">')
     print('##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">')
     print("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tsample")
+    # A remote BND mate can share its local coordinate with the next deletion.
+    for _, tied_rows in groupby(_vcf_rows_by_primary_locus(input), key=itemgetter(0)):
+        fields_at_locus = (fields for _, fields in tied_rows)
+        for fields in sorted(fields_at_locus, key=itemgetter(1)):
+            print(*fields, sep="\t")
+
+
+def _vcf_rows_by_primary_locus(input):
+    """Put earlier anchors first at a shared MSV start, then use each row's own locus."""
+    for _, tied_rows in groupby(_msv_vcf_rows(input), key=itemgetter(0)):
+        for _, _, local_start, fields in sorted(tied_rows, key=itemgetter(1)):
+            yield (fields[0], local_start), fields
+
+
+def _msv_vcf_rows(input):
+    """Yield the MSV locus, primary VCF position, local MSV start and fields in input order."""
     key = {"SVTYPE": 1, "SVLEN": 1}
     cnt = {}
     for line in input:
@@ -270,6 +288,9 @@ def write_vcf(opt, input):
             # NOTE: if revere strand, shall we use {insert}{tsd_seq}
             info.append(f"SEQ={insert}" if tsd_seq == "." else f"SEQ={tsd_seq}{insert}")
 
+        raw_start = (t[0], t[1])
+        # A CIGAR deletion's half-open start is its preceding VCF anchor, including 0.
+        primary_pos = t[1] if type == "DEL" and not is_bp else t[1] + 1
         id0 = f"{type.lower()}_{cnt[type]}"
         if type == "BND":
             if not is_bp:
@@ -285,9 +306,9 @@ def write_vcf(opt, input):
                 bnd = f"N]{coor}]"
             elif t[2] == "<>":
                 bnd = f"[{coor}[N"
-            print(
+            yield raw_start, primary_pos, t[1], (
                 t[0],
-                t[1] + 1,
+                primary_pos,
                 f"{id0}_1",
                 "N",
                 bnd,
@@ -296,7 +317,6 @@ def write_vcf(opt, input):
                 ";".join(info) + f";MATEID={id0}_2",
                 "GT",
                 "1/1",
-                sep="\t",
             )
 
             coor = f"{t[0]}:{t[1]+1}"
@@ -308,7 +328,7 @@ def write_vcf(opt, input):
                 bnd = f"N]{coor}]"
             elif t[2] == "<>":
                 bnd = f"[{coor}[N"
-            print(
+            yield raw_start, primary_pos, t[4], (
                 t[3],
                 t[4] + 1,
                 f"{id0}_2",
@@ -319,12 +339,11 @@ def write_vcf(opt, input):
                 ";".join(info) + f";MATEID={id0}_1",
                 "GT",
                 "1/1",
-                sep="\t",
             )
         else:
-            print(
+            yield raw_start, primary_pos, t[1], (
                 t[0],
-                t[1] + 1,
+                primary_pos,
                 id0,
                 "N",
                 f"<{type}>",
@@ -333,7 +352,6 @@ def write_vcf(opt, input):
                 ";".join(info),
                 "GT",
                 "1/1",  # NOTE: we may by default use 0/1
-                sep="\t",
             )
 
 
