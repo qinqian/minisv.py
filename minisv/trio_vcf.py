@@ -1,0 +1,37 @@
+"""Shared VCF text encoding and output-path checks for trio candidates."""
+
+import os
+from pathlib import Path
+from urllib.parse import quote, unquote
+
+
+def encode_info_value(value):
+    """Escape one INFO string, including commas inside a molecule name."""
+    return quote(value, safe="/._-:")
+
+
+def decode_info_value(info, key):
+    value = info.get(key, "")
+    return unquote(value) if info.get("MINISV_INFO_ENCODING") == "percent" else value
+
+
+def read_names(info):
+    """Split the VCF list before decoding each name; preserve legacy percent signs."""
+    names = set(info.get("RNAMES", "").split(",")) - {"", "."}
+    if info.get("MINISV_INFO_ENCODING") == "percent":
+        names = {unquote(name) for name in names}
+    return names
+
+
+def validate_output_paths(inputs, outputs):
+    """Reject direct, symlink and hard-link aliases before creating any output."""
+    inputs = [Path(path) for path in inputs]
+    outputs = [Path(path) for path in outputs]
+    for index, output in enumerate(outputs):
+        for other in inputs + outputs[:index]:
+            same_path = output.resolve() == other.resolve()
+            same_file = (
+                output.exists() and other.exists() and os.path.samefile(output, other)
+            )
+            if same_path or same_file:
+                raise ValueError(f"Output collision: {output} aliases {other}")
