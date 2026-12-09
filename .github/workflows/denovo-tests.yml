@@ -3,12 +3,41 @@ on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
-  unit:
+  lint:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: python -m pip install pre-commit==3.8.0
+      - name: Check candidate modules and tests with repository hooks
+        run: >-
+          python -m pre_commit run --files
+          .pre-commit-config.yaml .github/workflows/denovo-tests.yml
+          minisv/trio_alleles.py minisv/trio_prepare.py minisv/trio_vcf.py
+          tests/test_trgt_hypotheses.py tests/test_trio_candidate_inputs.py
+          tests/test_trio_vcf.py docs/DENOVO_FEATURES.md
+          .github/scripts/check_regressions.py
+  unit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - run: python -m pip install . pytest==8.3.5
-      - run: python -m pytest tests/test_trgt_hypotheses.py tests/test_trio_*.py -q --ignore=tests/test_trio_pipeline.py --ignore=tests/test_trio_prepare_io.py
+      - name: Candidate unit and indexed BAM integration tests
+        run: python -m pytest tests/test_trgt_hypotheses.py tests/test_trio_*.py -q
+      - name: Existing Python regression suite
+        run: |
+          git fetch https://github.com/qinqian/minisv.py.git main:refs/remotes/upstream/main
+          python .github/scripts/check_regressions.py --base-ref refs/remotes/upstream/main
+      - name: Publish complete head and base test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: regression-reports
+          path: regression-reports/*.xml
