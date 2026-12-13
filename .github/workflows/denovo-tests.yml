@@ -21,6 +21,7 @@ jobs:
           .github/scripts/check_regressions.py
           minisv/trio_io.py minisv/trio_locus.py
           tests/test_trio_locus.py tests/test_trio_encoded_reads.py
+          tests/test_trio_candidate_locus.py
   unit:
     runs-on: ubuntu-24.04
     steps:
@@ -33,6 +34,13 @@ jobs:
       - run: python -m pip install . pytest==8.3.5
       - name: Candidate unit and indexed BAM integration tests
         run: python -m pytest tests/test_trgt_hypotheses.py tests/test_trio_*.py -q
+      - name: Export the synthetic indexed example for reviewers
+        run: python -m tests.test_trio_candidate_locus trio-example
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trio-example
+          path: trio-example/
+          if-no-files-found: error
       - name: Existing Python regression suite
         run: |
           git fetch https://github.com/qinqian/minisv.py.git main:refs/remotes/upstream/main

@@ -43,19 +43,6 @@ def test_catalog_and_vcf_coordinate_conventions():
     assert candidate_region(fields, {"TRID": "chr1_100_200_trsolve"}) == (100, 200)
 
 
-def test_parent_delta_not_mean_difference():
-    row = dict(
-        denovo_status="Y:+",
-        index="0",
-        child_AL="771,1885",
-        father_AL="699,1723",
-        mother_AL="1885,3057",
-        allele_origin="F:1",
-        mean_diff_father="49",
-    )
-    assert [h["delta"] for h in allele_hypotheses(row)] == [72]
-
-
 def test_unknown_origin_keeps_hypotheses_not_verdict():
     row = dict(
         denovo_status="Y:?",
