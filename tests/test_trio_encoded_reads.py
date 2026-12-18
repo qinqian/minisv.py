@@ -58,6 +58,9 @@ def test_original_qnames_survive_indexed_extraction_and_locus_review(tmp_path, e
     with audit.open() as source:
         row = next(csv.DictReader(source, delimiter="\t"))
     assert row["matching_reads"] == "2"
+    assert row["matching_read_names"].split(",") == [
+        encode_info_value(n) for n in sorted(names)
+    ]
 
 
 def test_encoded_catalog_identifier_uses_original_interval():

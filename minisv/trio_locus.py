@@ -3,6 +3,7 @@ import csv
 import gzip
 import re
 from collections import defaultdict
+from contextlib import ExitStack
 
 import pysam
 
@@ -10,7 +11,9 @@ from .filtercaller import parse_msvasm_withtype
 from .trio_vcf import (
     bam_input_paths,
     decode_info_value,
+    encode_info_value,
     read_names,
+    staged_outputs,
     validate_output_paths,
 )
 from .type import simple_type
@@ -27,6 +30,9 @@ def query_interval(read, start, end, flank=100):
         read.is_unmapped
         or read.is_secondary
         or read.is_supplementary
+        or read.is_duplicate
+        or read.is_qcfail
+        or not read.query_length
         or not read.cigartuples
         or any(op == 5 for op, _ in read.cigartuples)
         or read.reference_start > left
@@ -69,16 +75,23 @@ def matches_interval(evidence, interval, flag, length, max_diff=50, ratio=0.6):
     if lo < interval[0] or hi > interval[1]:
         return False
     a, b = abs(length), abs(evidence.len)
+    if not a or not b:
+        return False
     return abs(a - b) <= max_diff or (min(a, b) >= ratio * max(a, b))
 
 
 def candidate_region(fields, info):
     """VCF POS is one-based; TRID intervals are zero-based catalog coordinates."""
     trid = decode_info_value(info, "TRID")
-    match = re.fullmatch(r"(.+)_(\d+)_(\d+)(?:_.*)?", trid)
-    if match and match[1] == fields[0]:
-        return int(match[2]), int(match[3])
     pos = int(fields[1]) - 1
+    if pos < 0:
+        raise ValueError("VCF POS must be positive")
+    match = re.fullmatch(re.escape(fields[0]) + r"_(\d+)_(\d+)(?:_.*)?", trid)
+    if match:
+        start, end = map(int, match.groups())
+        if end <= start:
+            raise ValueError(f"Invalid catalog interval: {trid}")
+        return start, end
     return pos, max(pos + 1, int(info.get("END", fields[1])))
 
 
@@ -99,6 +112,16 @@ def filter_locus(
     if paf:
         inputs.append(paf)
     validate_output_paths(inputs, [output, audit])
+    for key, value, lower in (
+        ("min_count", min_count, 1),
+        ("flank", flank, 0),
+        ("min_mapq", min_mapq, 0),
+        ("max_diff", max_diff, 0),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int) or value < lower:
+            raise ValueError(f"{key} must be an integer >= {lower}")
+    if min_mapq > 255 or isinstance(ratio, bool) or not 0 < ratio <= 1:
+        raise ValueError("Expected MAPQ <= 255 and 0 < ratio <= 1")
     evidence = parse_msvasm_withtype(gsv)
     aligned = set(evidence)
     if paf:
@@ -106,9 +129,12 @@ def filter_locus(
         with paf_open(paf, "rt") as source:
             aligned.update(line.split("\t", 1)[0] for line in source if line.strip())
     opener = gzip.open if str(vcf).endswith(".gz") else open
-    with opener(vcf, "rt") as source, pysam.AlignmentFile(bam) as alignments, open(
-        output, "w"
-    ) as out, open(audit, "w", newline="") as stats:
+    with ExitStack() as stack:
+        result_path, audit_path = stack.enter_context(staged_outputs(output, audit))
+        source = stack.enter_context(opener(vcf, "rt"))
+        alignments = stack.enter_context(pysam.AlignmentFile(bam))
+        out = stack.enter_context(result_path.open("w"))
+        stats = stack.enter_context(audit_path.open("w", newline=""))
         writer = csv.DictWriter(
             stats,
             delimiter="\t",
@@ -127,6 +153,8 @@ def filter_locus(
                 out.write(line)
                 continue
             fields = line.rstrip().split("\t")
+            if len(fields) < 8:
+                raise ValueError(f"{vcf}: malformed VCF row")
             info = dict(x.split("=", 1) for x in fields[7].split(";") if "=" in x)
             names = read_names(info)
             typ = info.get("SVTYPE", "")
@@ -180,7 +208,9 @@ def filter_locus(
                     requested_reads=len(names),
                     projectable_reads=sum(len(v) == 1 for v in intervals.values()),
                     matching_reads=len(supported),
-                    matching_read_names=",".join(sorted(supported)),
+                    matching_read_names=",".join(
+                        encode_info_value(n) for n in sorted(supported)
+                    ),
                 )
             )
             if status == "PASS_LOCUS_EVIDENCE":

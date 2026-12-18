@@ -148,3 +148,125 @@ def test_combined_fasta_cannot_overwrite_any_haplotype(tmp_path, haps, kind, ind
     with pytest.raises(ValueError, match="collision"):
         combine_parents(haps, "father", "mother", output)
     assert snapshot(tmp_path) == before
+
+
+def test_trgt_short_csi_is_an_input(inputs):
+    from minisv.trio_alleles import build_candidates
+    from minisv.trio_prepare import prepare_candidates
+
+    bam = inputs / "kid.spanning.sorted.bam"
+    index = bam.with_suffix(".csi")
+    pysam.index("-c", "-o", str(index), str(bam))
+    (inputs / "all_candidates.vcf").hardlink_to(index)
+    before = snapshot(inputs)
+    with pytest.raises(ValueError, match="collision"):
+        build_candidates(
+            inputs / "signal.tsv", bam, index, inputs / "audit", indexed=True
+        )
+    with pytest.raises(ValueError, match="collision"):
+        prepare_candidates(
+            dict(sample="kid", trgt_signal=inputs / "signal.tsv"),
+            dict(trgt_directory=inputs),
+            inputs,
+        )
+    assert snapshot(inputs) == before
+
+
+@pytest.mark.parametrize("stage", ["fastq", "locus", "parents"])
+def test_late_failure_preserves_previous_results(inputs, stage):
+    vcf = inputs / "caller.vcf"
+    bam = inputs / "kid.bam"
+    out = inputs / "result"
+    audit = inputs / "extraction.json"
+    out.write_bytes(b"previous result")
+    audit.write_bytes(b"previous audit")
+    if stage == "fastq":
+        vcf.write_text(vcf.read_text().replace("r3", "absent"))
+
+        def run():
+            extract_candidate_reads(vcf, bam, out, 1)
+
+    elif stage == "locus":
+        with vcf.open("a") as stream:
+            stream.write(
+                "chr1\t801\tbad\tN\t<INS>\t.\tPASS\tSVTYPE=INS;SVLEN=x;RNAMES=r1\n"
+            )
+
+        def run():
+            filter_locus(vcf, bam, inputs / "parent.gsv.gz", out, audit)
+
+    else:
+        good, bad = inputs / "good.fa", inputs / "bad.fa"
+        good.write_text(">chr1\nACTG\n")
+        bad.write_text(">chr1\nA\n>chr1\nT\n")
+
+        def run():
+            combine_parents([good, good, good, bad], "F", "M", out)
+
+    before = snapshot(inputs)
+    entries = set(inputs.iterdir())
+    with pytest.raises(ValueError):
+        run()
+    assert snapshot(inputs) == before
+    assert set(inputs.iterdir()) == entries
+
+
+@pytest.mark.parametrize(
+    "content", [">chr1\n", ">chr1\n>chr2\nA\n", "ACGT\n>chr1\nA\n", ">\nA\n"]
+)
+def test_invalid_parent_sequences(inputs, content):
+    fa = inputs / "parent.fa"
+    fa.write_text(content)
+    with pytest.raises(ValueError):
+        combine_parents([fa] * 4, "F", "M", inputs / "combined")
+    assert not (inputs / "combined").exists()
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        dict(min_count=0),
+        dict(ratio=float("nan")),
+        dict(flank=-1),
+        dict(min_mapq=-1),
+        dict(max_diff=-1),
+    ],
+)
+def test_invalid_threshold_cannot_pass_zero_support(inputs, kwargs):
+    with pytest.raises(ValueError):
+        filter_locus(
+            inputs / "caller.vcf",
+            inputs / "kid.bam",
+            inputs / "parent.gsv.gz",
+            inputs / "out",
+            inputs / "audit",
+            **kwargs,
+        )
+    assert not (inputs / "out").exists()
+
+
+@pytest.mark.parametrize("error", ["negative", "columns", "coordinates"])
+def test_inconsistent_signal_is_rejected_before_writing(inputs, error):
+    from minisv.trio_alleles import build_candidates
+
+    signal = inputs / "signal.tsv"
+    header, row = signal.read_text().splitlines()
+    if error == "negative":
+        row = row.replace("172,100", "-1,100")
+    elif error == "columns":
+        header += "\tindex"
+        row += "\t0"
+    else:
+        row += "\n" + row.replace("300\t400", "301\t400").replace(
+            "0\t172,100", "1\t172,180"
+        )
+    signal.write_text(header + "\n" + row + "\n")
+    with pytest.raises(ValueError, match="negative|duplicate TSV|inconsistent TRID"):
+        build_candidates(
+            signal,
+            inputs / "kid.spanning.sorted.bam",
+            inputs / "out",
+            inputs / "audit",
+            indexed=True,
+        )
+    assert not (inputs / "out").exists()

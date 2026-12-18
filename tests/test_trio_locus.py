@@ -135,3 +135,17 @@ def test_candidate_builder_preserves_reads_and_parent_delta(tmp_path):
     assert "SVLEN=72;" in out.read_text()
     assert "RNAMES=r;" in out.read_text()
     assert "chr1\t201\t" in out.read_text()
+
+
+def test_catalog_numeric_suffix_and_underscored_contig():
+    assert candidate_region(["chr_A", "999"], {"TRID": "chr_A_12_70_1_2"}) == (12, 70)
+
+
+def test_zero_length_and_unusable_reads_cannot_support():
+    assert not matches_interval(
+        SimpleNamespace(flag=1, len=0, st=100, en=100), (50, 200), 1, 30
+    )
+    for flag in (512, 1024):
+        read = alignment([(0, 300)])
+        read.flag = flag
+        assert query_interval(read, 150, 200, 0) is None

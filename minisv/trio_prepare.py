@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 
 from .trio_alleles import build_candidates
-from .trio_vcf import read_names, validate_output_paths
+from .trio_vcf import bam_input_paths, read_names, validate_output_paths
 
 
 def open_text(path):
@@ -44,15 +44,7 @@ def prepare_candidates(child, config, output):
         spanning = (
             Path(config["trgt_directory"]) / f'{child["sample"]}.spanning.sorted.bam'
         )
-        inputs.extend(
-            [
-                child["trgt_signal"],
-                spanning,
-                Path(str(spanning) + ".bai"),
-                spanning.with_suffix(".bai"),
-                Path(str(spanning) + ".csi"),
-            ]
-        )
+        inputs.extend([child["trgt_signal"], *bam_input_paths(spanning)])
         generated.extend(["trgt_allele_hypotheses.vcf", "allele_audit.jsonl"])
     if not inputs:
         raise ValueError("No candidate input files")

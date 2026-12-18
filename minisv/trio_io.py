@@ -11,7 +11,7 @@ import pysam
 
 from .trio_locus import candidate_region
 from .trio_prepare import open_text
-from .trio_vcf import bam_input_paths, read_names, validate_output_paths
+from .trio_vcf import bam_input_paths, read_names, staged_outputs, validate_output_paths
 
 
 @contextlib.contextmanager
@@ -43,12 +43,21 @@ def extract_candidate_reads(vcf, bam, output, threads):
     output = Path(output)
     summary = output.with_name("extraction.json")
     validate_output_paths([vcf, *bam_input_paths(bam)], [output, summary])
+    if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
+        raise ValueError("threads must be a positive integer")
+    with staged_outputs(output, summary) as (fastq, report):
+        return _extract_reads(vcf, bam, fastq, report, threads)
+
+
+def _extract_reads(vcf, bam, output, summary, threads):
     names, regions = set(), {}
     with open_text(vcf) as source:
         for line in source:
             if line.startswith("#") or not line.strip():
                 continue
             fields = line.rstrip().split("\t")
+            if len(fields) < 8:
+                raise ValueError(f"{vcf}: malformed VCF row")
             if fields[6] not in ("PASS", "."):
                 continue
             info = dict(x.split("=", 1) for x in fields[7].split(";") if "=" in x)
@@ -115,20 +124,38 @@ def combine_parents(haps, father, mother, output):
         raise ValueError("Four parental haplotype FASTAs required")
     output = Path(output)
     validate_output_paths(haps, [output])
-    with output.open("w") as target:
+    if father == mother or any(
+        not name or len(name.split()) != 1 or name.strip() != name
+        for name in (father, mother)
+    ):
+        raise ValueError(
+            "Distinct, nonempty parental identifiers without whitespace required"
+        )
+    with staged_outputs(output) as (staged,), staged.open("w") as target:
         for path, sample, hap in zip(
             haps, [father, father, mother, mother], [1, 2, 1, 2]
         ):
             seen = set()
+            has_sequence = False
             with open_text(path) as source:
                 for line in source:
+                    if not line.strip():
+                        continue
                     if line.startswith(">"):
+                        if not line[1:].strip() or (seen and not has_sequence):
+                            raise ValueError(
+                                f"Empty FASTA header or sequence in {path}"
+                            )
+                        has_sequence = False
                         name = line[1:].split()[0]
                         if name in seen:
                             raise ValueError(f"Duplicate contig {name} within {path}")
                         seen.add(name)
                         target.write(f">{sample}.hap{hap}.{line[1:].rstrip()}\n")
                     else:
+                        if not seen:
+                            raise ValueError(f"Sequence before FASTA header in {path}")
+                        has_sequence = True
                         target.write(line.rstrip() + "\n")
-            if not seen:
+            if not has_sequence:
                 raise ValueError(f"No FASTA sequences in {path}")

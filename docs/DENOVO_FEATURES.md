@@ -80,3 +80,11 @@ locus APIs without running assembly, alignment or biological validation.
 Compare the parsed records because paths and compression headers may vary.
 Separate tests in `test_trio_candidate_inputs.py` exercise ±30 bp thresholds
 and a 60 bp caller record. The default SV cutoff remains 50 bp.
+
+### Output integrity
+
+Candidate and locus writers check aliases, including BAM indexes, and stage
+results before replacing individual files. Parsing or extraction errors leave
+prior results intact. Multiple renames do not form a crash-safe transaction.
+Split `matching_read_names` on commas before percent-decoding each name once.
+Duplicate and QC-failed alignments cannot supply locus support.

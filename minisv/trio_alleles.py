@@ -2,12 +2,16 @@
 
 import csv
 import json
-import tempfile
 from pathlib import Path
 
 import pysam
 
-from .trio_vcf import encode_info_value, validate_output_paths
+from .trio_vcf import (
+    bam_input_paths,
+    encode_info_value,
+    staged_outputs,
+    validate_output_paths,
+)
 
 SIGNAL_COLUMNS = {
     "chrom",
@@ -49,6 +53,8 @@ def allele_hypotheses(row, minimum=50):
             if origin not in ("?", f"{tag}:?", f"{tag}:{index}"):
                 continue
             parents.append((tag, index, int(value)))
+    if child < 0 or any(length < 0 for _, _, length in parents):
+        raise ValueError(f"{locus}: negative allele length")
     if not parents:
         raise ValueError(f"{locus}: parent allele index does not exist: {origin}")
     return [
@@ -76,16 +82,8 @@ def build_candidates(signal, spanning_bam, output, audit, minimum=50, indexed=Fa
     REF=N denotes an unknown anchor base, not a reference-resolved allele.
     """
     spanning_bam = Path(spanning_bam)
-    validate_output_paths(
-        [
-            signal,
-            spanning_bam,
-            Path(str(spanning_bam) + ".bai"),
-            spanning_bam.with_suffix(".bai"),
-            Path(str(spanning_bam) + ".csi"),
-        ],
-        [output, audit],
-    )
+    validate_output_paths([signal, *bam_input_paths(spanning_bam)], [output, audit])
+    loci_by_id = {}
     candidates = {}
     with open(signal) as source:
         reader = csv.DictReader(source, delimiter="\t")
@@ -94,6 +92,8 @@ def build_candidates(signal, spanning_bam, output, audit, minimum=50, indexed=Fa
             raise ValueError(
                 f"{signal}: missing TSV columns: {', '.join(sorted(missing))}"
             )
+        if len(set(reader.fieldnames)) != len(reader.fieldnames):
+            raise ValueError(f"{signal}: duplicate TSV columns")
         for row in reader:
             if None in row or any(value is None for value in row.values()):
                 raise ValueError(f"{signal}:{reader.line_num}: malformed TSV row")
@@ -103,6 +103,12 @@ def build_candidates(signal, spanning_bam, output, audit, minimum=50, indexed=Fa
             start, end = int(row["start"]), int(row["end"])
             if start < 0 or end <= start:
                 raise ValueError(f"{row['trid']}: invalid catalog interval")
+            locus = (row["chrom"], start, end)
+            if (
+                not row["trid"].strip()
+                or loci_by_id.setdefault(row["trid"], locus) != locus
+            ):
+                raise ValueError(f"{signal}: empty or inconsistent TRID {row['trid']}")
             key = (row["trid"], int(row["index"]))
             if key in candidates:
                 raise ValueError(f"duplicate allele: {key}")
@@ -130,13 +136,7 @@ def build_candidates(signal, spanning_bam, output, audit, minimum=50, indexed=Fa
             key = (read.get_tag("TR"), int(read.get_tag("AL")))
             if key in candidates:
                 candidates[key][2].add(read.query_name)
-    with tempfile.TemporaryDirectory(
-        prefix=".minisv-alleles-", dir=Path(output).parent
-    ) as temporary:
-        staged_output, staged_audit = (
-            Path(temporary) / "candidates.vcf",
-            Path(temporary) / "audit.jsonl",
-        )
+    with staged_outputs(output, audit) as (staged_output, staged_audit):
         with staged_output.open("w") as out, staged_audit.open("w") as log:
             out.write("##fileformat=VCFv4.2\n##source=minisv_parent_delta_hypotheses\n")
             for chrom, length in contigs:
@@ -205,5 +205,3 @@ def build_candidates(signal, spanning_bam, output, audit, minimum=50, indexed=Fa
                     out.write(
                         f"{row['chrom']}\t{pos}\t{sid}\tN\t<{typ}>\t.\tPASS\t{info}\n"
                     )
-        staged_output.replace(output)
-        staged_audit.replace(audit)
