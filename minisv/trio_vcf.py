@@ -23,6 +23,18 @@ def read_names(info):
     return names
 
 
+def bam_input_paths(bam):
+    """Include both index naming conventions used for indexed BAM reads."""
+    bam = Path(bam)
+    return [
+        bam,
+        Path(f"{bam}.bai"),
+        bam.with_suffix(".bai"),
+        Path(f"{bam}.csi"),
+        bam.with_suffix(".csi"),
+    ]
+
+
 def validate_output_paths(inputs, outputs):
     """Reject direct, symlink and hard-link aliases before creating any output."""
     inputs = [Path(path) for path in inputs]

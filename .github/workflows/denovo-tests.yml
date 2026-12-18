@@ -21,7 +21,7 @@ jobs:
           .github/scripts/check_regressions.py
           minisv/trio_io.py minisv/trio_locus.py
           tests/test_trio_locus.py tests/test_trio_encoded_reads.py
-          tests/test_trio_candidate_locus.py
+          tests/test_trio_candidate_locus.py tests/test_trio_output_paths.py
   unit:
     runs-on: ubuntu-24.04
     steps:

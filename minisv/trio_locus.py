@@ -3,12 +3,16 @@ import csv
 import gzip
 import re
 from collections import defaultdict
-from pathlib import Path
 
 import pysam
 
 from .filtercaller import parse_msvasm_withtype
-from .trio_vcf import decode_info_value, read_names
+from .trio_vcf import (
+    bam_input_paths,
+    decode_info_value,
+    read_names,
+    validate_output_paths,
+)
 from .type import simple_type
 
 
@@ -91,13 +95,10 @@ def filter_locus(
     ratio=0.6,
     paf=None,
 ):
-    inputs = {Path(p).resolve() for p in (vcf, bam, gsv, paf) if p}
-    if (
-        Path(output).resolve() in inputs
-        or Path(audit).resolve() in inputs
-        or Path(output).resolve() == Path(audit).resolve()
-    ):
-        raise ValueError("output and audit must be distinct from each other and inputs")
+    inputs = [vcf, gsv, *bam_input_paths(bam)]
+    if paf:
+        inputs.append(paf)
+    validate_output_paths(inputs, [output, audit])
     evidence = parse_msvasm_withtype(gsv)
     aligned = set(evidence)
     if paf:

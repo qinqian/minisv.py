@@ -5,12 +5,13 @@ import io
 import json
 import shutil
 import subprocess
+from pathlib import Path
 
 import pysam
 
 from .trio_locus import candidate_region
 from .trio_prepare import open_text
-from .trio_vcf import read_names
+from .trio_vcf import bam_input_paths, read_names, validate_output_paths
 
 
 @contextlib.contextmanager
@@ -39,6 +40,9 @@ def compressed_writer(path, mode="wb", threads=16):
 
 
 def extract_candidate_reads(vcf, bam, output, threads):
+    output = Path(output)
+    summary = output.with_name("extraction.json")
+    validate_output_paths([vcf, *bam_input_paths(bam)], [output, summary])
     names, regions = set(), {}
     with open_text(vcf) as source:
         for line in source:
@@ -100,7 +104,7 @@ def extract_candidate_reads(vcf, bam, output, threads):
         missing=len(names - found),
         recovered_by_full_scan=missing_before_scan - len(names - found),
     )
-    output.with_name("extraction.json").write_text(json.dumps(result, indent=2))
+    summary.write_text(json.dumps(result, indent=2))
     if names - found:
         raise ValueError(f"{len(names - found)} candidate molecules missing from BAM")
     return result
@@ -109,6 +113,8 @@ def extract_candidate_reads(vcf, bam, output, threads):
 def combine_parents(haps, father, mother, output):
     if len(haps) != 4:
         raise ValueError("Four parental haplotype FASTAs required")
+    output = Path(output)
+    validate_output_paths(haps, [output])
     with output.open("w") as target:
         for path, sample, hap in zip(
             haps, [father, father, mother, mother], [1, 2, 1, 2]
