@@ -95,17 +95,20 @@ def test_gnomad_filter_drops_overlap_keeps_outside(tmp_path):
 
 def test_gnomad_filter_both_ends(tmp_path):
     # region [995,1005) covers only end1 (999), not end2 (1009) of del_in
-    either = run_filter(tmp_path, [("chr1", 995, 1005)])
+    either = run_filter(tmp_path, [("chr1", 995, 1005)], pad=0)
     assert "del_in" not in either  # default: one end is enough to drop
 
-    both = run_filter(tmp_path, [("chr1", 995, 1005)], both_ends=True)
+    both = run_filter(tmp_path, [("chr1", 995, 1005)], both_ends=True, pad=0)
     assert "del_in" in both  # both_ends: a single overlapping end is not enough
 
 
 def test_gnomad_filter_pad(tmp_path):
     # region [5015,5025) does not touch del_out (end2=5009) without padding
-    no_pad = run_filter(tmp_path, [("chr1", 5015, 5025)])
+    no_pad = run_filter(tmp_path, [("chr1", 5015, 5025)], pad=0)
     assert "del_out" in no_pad
+
+    default = run_filter(tmp_path, [("chr1", 5015, 5025)])
+    assert "del_out" not in default  # the default 10 bp pad reaches this region
 
     padded = run_filter(tmp_path, [("chr1", 5015, 5025)], pad=20)
     assert "del_out" not in padded  # pad expands the query to reach 5009

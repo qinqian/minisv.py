@@ -25,6 +25,7 @@ from pathlib import Path
 import subprocess
 from minisv.read_parser import load_reads
 from .ensemble import insilico_truth
+from .trio_vcf import read_names
 
 
 # The categories to group by
@@ -80,13 +81,8 @@ def parse_readids(file_path):
         elif caller == 'nanomonsv':
             read_id_dict[line[7]] = read_id_dict.get(line[7], []) + [line[8]]
         elif caller == 'snf':
-            info = re_info.findall(line[7])
-            snf_reads = []
-            for info_field, info_val in info:
-                 if info_field.startswith('RNAMES'):
-                     snf_reads = info_val.split(',')
-                     break
-            read_id_dict[line[2]] = snf_reads
+            info = dict(item.split('=', 1) for item in line[7].split(';') if '=' in item)
+            read_id_dict[line[2]] = sorted(read_names(info))
         elif caller == 'msv':
             is_bp = False
             if re.match(r"[><]", line[2]):
