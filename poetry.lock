@@ -90,6 +90,54 @@ coloredlogs = "*"
 numpy = "*"
 
 [[package]]
+name = "edlib"
+version = "1.3.9.post1"
+description = "Lightweight, super fast library for sequence alignment using edit (Levenshtein) distance."
+optional = false
+python-versions = "*"
+files = [
+    {file = "edlib-1.3.9.post1-cp310-cp310-macosx_10_9_universal2.whl", hash = "sha256:9bbd8fe0d4b103d87fa9fef3afe185816d1a01552501fedd19247f4841fce0af"},
+    {file = "edlib-1.3.9.post1-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:ae9364732b1d27615605a0374b406c71e5d881128f571f85cb028157cee1ce67"},
+    {file = "edlib-1.3.9.post1-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:fc30dbee8faf0433eda805a64db4364b88a6b4fa4d7972aa84d345700dc749b0"},
+    {file = "edlib-1.3.9.post1-cp310-cp310-musllinux_1_2_i686.whl", hash = "sha256:50677612047506b95a15450fb003f7d9f9fda8ad472f3e54936ef619fa7a0746"},
+    {file = "edlib-1.3.9.post1-cp310-cp310-musllinux_1_2_x86_64.whl", hash = "sha256:de93447b4c20be00c3eaa533f6ee0f233225860cee943818aef987f4882b4f20"},
+    {file = "edlib-1.3.9.post1-cp311-cp311-macosx_10_9_universal2.whl", hash = "sha256:6249493e72f324f731ab23433d04a06888f45319d8f7a765b6d1f135f102fa38"},
+    {file = "edlib-1.3.9.post1-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:fdf895ce15a81097b191ded0f829a426d1d76b12147cfe01ad75ba5aa70af00d"},
+    {file = "edlib-1.3.9.post1-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:ea4714c98756954d19325dee61093e7b8d0ec204dae522c27d57998c32a4a796"},
+    {file = "edlib-1.3.9.post1-cp311-cp311-musllinux_1_2_i686.whl", hash = "sha256:82e95bcc4a025d919db53b3b48e98e967afc4c6d741d39e906cdeca6bc74deda"},
+    {file = "edlib-1.3.9.post1-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:2aba2e45677b19a26a7d9acd74bd0869a6b138b7626dbeafcd5a15aea00b36f2"},
+    {file = "edlib-1.3.9.post1-cp312-cp312-macosx_10_9_universal2.whl", hash = "sha256:9bc0d778527d2a1ff60379d6620c2fa057bc7a94a8a31ec525e550b7afcfd83c"},
+    {file = "edlib-1.3.9.post1-cp312-cp312-macosx_10_9_x86_64.whl", hash = "sha256:947080004c9fa82dfae9330ecc8ac9f5506503ea3fd379e0cd20b24c4dd51bb7"},
+    {file = "edlib-1.3.9.post1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:b8539562cfb7b387decae9492e86fbc35094ded4769ea8242273015c073ad366"},
+    {file = "edlib-1.3.9.post1-cp312-cp312-musllinux_1_2_i686.whl", hash = "sha256:508687d0a16ff1f3f63d31511f469b43028a865faf1fb68fbf5499aa78b4e7ec"},
+    {file = "edlib-1.3.9.post1-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:2d6f40a19d0dc784c5f3b27c2989e431614797bcb77f15b55781491cdab1666f"},
+    {file = "edlib-1.3.9.post1-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:d87ea04825968350bc5dabe1e95f7d0fe357183c26a039592d4ff12d53ae6c7a"},
+    {file = "edlib-1.3.9.post1-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:c328b481eb9bb4fde7b5a79c5f251413e2486033d5bc92d6788f6ce301e398cc"},
+    {file = "edlib-1.3.9.post1-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:6e6457ff3e80d29eb42436eea7235babd3f1db78a526565e1fdce102aa3f6fa0"},
+    {file = "edlib-1.3.9.post1-cp313-cp313-musllinux_1_2_i686.whl", hash = "sha256:a8ebdc95d9f5233b4ebd0b7061eb05d9786ccac05a2065faebf2dd61cf1ac945"},
+    {file = "edlib-1.3.9.post1-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:a8dc08d4e162bd9f0c0f4a2511a2769c2953e3315915f5631e33096c85b27ac5"},
+    {file = "edlib-1.3.9.post1-cp36-cp36m-macosx_10_9_x86_64.whl", hash = "sha256:e1f419c5e9fde148c812c10ebcc0f3115e396602b60031a9645a765030f2d71f"},
+    {file = "edlib-1.3.9.post1-cp36-cp36m-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:e23efd98cfa4416f3a452fdb8c2cdc428fa62d561457b461054a15a5640c4ecf"},
+    {file = "edlib-1.3.9.post1-cp36-cp36m-musllinux_1_2_i686.whl", hash = "sha256:caa3b558333a18328a92d1691e4e19b11ffed50aec456118aab719b5a1cc4833"},
+    {file = "edlib-1.3.9.post1-cp36-cp36m-musllinux_1_2_x86_64.whl", hash = "sha256:544a018acd1e1f9d2c90e10d119cecd4022bffd3a5c56480214ec6b5dcb41b15"},
+    {file = "edlib-1.3.9.post1-cp37-cp37m-macosx_10_9_x86_64.whl", hash = "sha256:28a46409421e365717ee2ab2be73fc96da8650cbbe2d58b663497a22e3be2385"},
+    {file = "edlib-1.3.9.post1-cp37-cp37m-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:4948d242587b0faa04d5a4108191da14bf1d0e69cc51c0b0ff0b0ce1ee17cf97"},
+    {file = "edlib-1.3.9.post1-cp37-cp37m-musllinux_1_2_i686.whl", hash = "sha256:d2d65f654dbbe5f422b2ad372f7afe332870b78ae93af59f52973955e80af701"},
+    {file = "edlib-1.3.9.post1-cp37-cp37m-musllinux_1_2_x86_64.whl", hash = "sha256:d86f71dd89bdf0d3afa5a1676f01ffd8816f258d1c9b54f805c44cf0e5fd0dde"},
+    {file = "edlib-1.3.9.post1-cp38-cp38-macosx_10_9_universal2.whl", hash = "sha256:645dec817f2cd4337d06bcb6fa5673a78a579f92dd13cae5431ec5a841ad8869"},
+    {file = "edlib-1.3.9.post1-cp38-cp38-macosx_10_9_x86_64.whl", hash = "sha256:e2051c4edfa12d136e42ecfc7acad011249f1afcbcea4ce404c9ee7804325999"},
+    {file = "edlib-1.3.9.post1-cp38-cp38-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:604d478355b5c710b54fc985c7069fb6d869d4307c0fe4a165f23062bbc7d2fc"},
+    {file = "edlib-1.3.9.post1-cp38-cp38-musllinux_1_2_i686.whl", hash = "sha256:62931650016d121a5c5dfe403299865038e46c3b57521a5808b5129c960e52c3"},
+    {file = "edlib-1.3.9.post1-cp38-cp38-musllinux_1_2_x86_64.whl", hash = "sha256:ec92058f7317436f94b9697074c3a3b016577768ee5710dc7c15a2fa4d5882fc"},
+    {file = "edlib-1.3.9.post1-cp39-cp39-macosx_10_9_universal2.whl", hash = "sha256:04d84b6b9c9b38841ee2557e060a3db133871bef5793be29269492eb62fa658d"},
+    {file = "edlib-1.3.9.post1-cp39-cp39-macosx_10_9_x86_64.whl", hash = "sha256:fe0b6420a6f9906e91a23d3ffc7a5798dee9388fc5179806a640968761833ac9"},
+    {file = "edlib-1.3.9.post1-cp39-cp39-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:650156a596db8dd098f625692c27b1c5dcf7f0c4db1fa0dfa05d87bb016b5f22"},
+    {file = "edlib-1.3.9.post1-cp39-cp39-musllinux_1_2_i686.whl", hash = "sha256:7c5a02a5e334ce6f24bc578739b9c6a48c883c453c703dea52814953da37425c"},
+    {file = "edlib-1.3.9.post1-cp39-cp39-musllinux_1_2_x86_64.whl", hash = "sha256:eec42bfc5614ec92559b86e5c5b7398a15599500bc1b2bf63f08b6bf48d7f972"},
+    {file = "edlib-1.3.9.post1.tar.gz", hash = "sha256:b0fb6e85882cab02208ccd6daa46f80cb9ff1d05764e91bf22920a01d7a6fbfa"},
+]
+
+[[package]]
 name = "humanfriendly"
 version = "10.0"
 description = "Human friendly output for text interfaces using Python"
@@ -521,4 +569,4 @@ files = [
 [metadata]
 lock-version = "2.0"
 python-versions = "^3.12"
-content-hash = "5ddda844786a04bd78399a81f08eb9e46c9c3cbfab7f3211361dc43a4be8e2ab"
+content-hash = "08f904bca98bb9553fcb6575169d25cb2743325c94d2d13b07a70ce1dec98959"
