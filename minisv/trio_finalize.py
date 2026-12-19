@@ -12,6 +12,62 @@ from pathlib import Path
 
 from .trio_local import new_directory
 
+INCOMPLETE_PARENT = "INCOMPLETE_PARENT_GENOTYPE"
+
+
+def _complete_parent(parent, role, models):
+    """Validate both called copies before collapsing identical sequences for depth."""
+    gt = parent.get("gt")
+    alleles = parent.get("alleles")
+    if (
+        not isinstance(gt, list)
+        or len(gt) != 2
+        or any(not isinstance(i, int) or isinstance(i, bool) or i < 0 for i in gt)
+        or not isinstance(alleles, list)
+        or len(alleles) != 2
+    ):
+        return False
+    expected = {}
+    lengths = []
+    for index, allele in enumerate(alleles):
+        if not isinstance(allele, dict) or allele.get("index") != index:
+            return False
+        length, choices = allele.get("length"), allele.get("sequences")
+        if (
+            not isinstance(length, int)
+            or isinstance(length, bool)
+            or not isinstance(choices, list)
+            or not choices
+        ):
+            return False
+        lengths.append(length)
+        for version, seq in enumerate(choices):
+            if not isinstance(seq, str) or len(seq) != length or set(seq) - set("ACGT"):
+                return False
+            expected[f"{role}{index}.{version}"] = seq
+    # Earlier caches stored AL only in the two indexed allele records.
+    if parent.get("al", lengths) != lengths:
+        return False
+    distinct = set(expected.values())
+    if len(distinct) != len(set(gt)):
+        return False
+    # Both labels of an equal-length heterozygote retain both alternatives.
+    for allele in alleles:
+        if allele["sequences"] != sorted(
+            s for s in distinct if len(s) == allele["length"]
+        ):
+            return False
+    return expected == {k: v for k, v in models.items() if k.startswith(role)}
+
+
+def incomplete_parents(local):
+    family = local.get("family") or {}
+    return [
+        role
+        for role in ("F", "M")
+        if not _complete_parent(family.get(role) or {}, role, local["models"])
+    ]
+
 
 def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
@@ -63,7 +119,8 @@ def classify(
         ]
         novel[role] = len(specific)
         names[role] = [r["name"] for r in specific]
-    reasons = []
+    missing = incomplete_parents(local)
+    reasons = [INCOMPLETE_PARENT] if missing else []
     if abs(delta) < minimum:
         reasons.append(f"BELOW_{minimum}_BP")
     if novel["C"] < min_reads:
@@ -75,6 +132,7 @@ def classify(
     return dict(
         status="RULE_PASS" if not reasons else "REVIEW",
         reasons=reasons,
+        incomplete_parents=missing,
         depth=depth,
         target_support=counts,
         novel_support=novel,
@@ -126,7 +184,9 @@ def locus_events(local, sample, rates, minimum, path, input_hash):
             events=[],
             input_hash=input_hash,
             path=path,
-            warning="NO_SUPPORTED_DIPLOID_TRANSMISSION",
+            warning=INCOMPLETE_PARENT
+            if incomplete_parents(local)
+            else "NO_SUPPORTED_DIPLOID_TRANSMISSION",
         )
     best = min(t["total_edit_distance"] for t in transmissions)
     ties = [t for t in transmissions if t["total_edit_distance"] == best]

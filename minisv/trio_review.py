@@ -6,7 +6,13 @@ from pathlib import Path
 
 import pysam
 
-from .trio_finalize import catalog_interval, checked_reads, classify, locus_events
+from .trio_finalize import (
+    INCOMPLETE_PARENT,
+    catalog_interval,
+    checked_reads,
+    classify,
+    locus_events,
+)
 from .trio_local import full_read_evidence, validate_bams, validate_family
 
 
@@ -130,7 +136,9 @@ def review(local, events, reference, bams, rate=0.08):
             rate,
             minimum=event.get("minimum_variant_length", 50),
         )
-        if initial["status"] != "RULE_PASS":
+        if initial["incomplete_parents"]:
+            flags.append(INCOMPLETE_PARENT)
+        if set(initial["reasons"]) - {INCOMPLETE_PARENT}:
             flags.append("LOCAL_RULE_NOT_PASSED")
         if flank_length != 400 or set(left + right) - set("ACGT"):
             flags.append("REFERENCE_FLANKS_UNRESOLVED")
@@ -185,8 +193,13 @@ def assign_tiers(events):
         )
         if event["same_sequence_siblings"]:
             event["audit_flags"].append("EXACT_TARGET_ALLELE_SHARED_WITH_SIBLING")
-        event["audit_flags"] = sorted(set(event["audit_flags"]))
         flags = set(event["audit_flags"])
+        check = event.get("local_recheck", {})
+        if check.get("incomplete_parents"):
+            flags.add(INCOMPLETE_PARENT)
+        elif not flags and check.get("incomplete_parents") != []:
+            # Legacy tier records lack proof that two copies were checked.
+            flags.add("CONFIDENCE_EVIDENCE_INCOMPLETE")
         support = event.get("flank_recheck", {})
         coverage = event.get("parent_allele_coverage", {})
         if not flags and not (
@@ -205,7 +218,6 @@ def assign_tiers(events):
             )
         ):
             flags.add("CONFIDENCE_EVIDENCE_INCOMPLETE")
-            event["audit_flags"] = sorted(flags)
         if not flags:
             tier = "HIGH_CONFIDENCE_CANDIDATE"
         elif flags & {
@@ -220,6 +232,7 @@ def assign_tiers(events):
             tier = "INSUFFICIENT_OR_CONFLICTING_EVIDENCE"
         else:
             tier = "REVIEW_REQUIRED"
+        event["audit_flags"] = sorted(flags)
         event["tier"] = tier
     return events
 

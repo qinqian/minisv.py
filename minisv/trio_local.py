@@ -102,7 +102,7 @@ def edit_summary(child, parent):
     )
 
 
-def load_alleles(vcf, sample, chrom, start, end, trid):
+def load_alleles(vcf, sample, chrom, start, end, trid, *, parent=False):
     """Read one left-anchored TRGT record for the zero-based interval [start, end)."""
     with pysam.VariantFile(str(vcf)) as source:
         records = [
@@ -118,31 +118,32 @@ def load_alleles(vcf, sample, chrom, start, end, trid):
         if sample not in r.samples:
             raise ValueError(f"{sample}: sample missing in {vcf}")
         data = r.samples[sample]
-        gt, lengths = data.get("GT"), data.get("AL")
-        if (
-            not gt
-            or not lengths
-            or len(gt) != 2
-            or len(lengths) != 2
-            or None in gt
-            or None in lengths
-        ):
-            raise ValueError(f"{sample}: complete diploid GT and AL required at {trid}")
-        # AL/spanning-BAM labels can be in length order while GT is phased.
-        # Keep same-length sequence alternatives rather than guessing a mapping.
-        if any(i < 0 or i >= len(r.alleles) for i in gt):
+        gt = list(data.get("GT") or ())
+        lengths = list(data.get("AL") or ())
+        indices = [i for i in gt if i is not None]
+        if any(i < 0 or i >= len(r.alleles) for i in indices):
             raise ValueError(f"{sample}: invalid genotype index at {trid}")
-        called = [r.alleles[i].upper() for i in gt]
+        called = [r.alleles[i].upper() for i in indices]
         if any(
             not seq.startswith(r.ref[0].upper()) or set(seq) - set("ACGT")
             for seq in called
         ):
             raise ValueError(f"{sample}: expected concrete anchored alleles at {trid}")
         sequences = [seq[1:] for seq in called]
-        if sorted(map(len, sequences)) != sorted(lengths):
-            raise ValueError(f"{sample}: GT and AL lengths disagree for {trid}")
+        # AL may be length-ordered even when GT is phased. For an incomplete
+        # parent, compare only observed copies. Never fill an uncalled GT slot.
+        observed = list(map(len, sequences))
+        complete = (
+            len(gt) == len(indices) == len(lengths) == 2
+            and None not in lengths
+            and sorted(observed) == sorted(lengths)
+        )
+        if not parent and not complete:
+            raise ValueError(
+                f"{sample}: complete, consistent diploid GT and AL required at {trid}"
+            )
         alleles = []
-        for index, length in enumerate(lengths):
+        for index, length in enumerate(lengths if complete else observed):
             choices = sorted({seq for seq in sequences if len(seq) == length})
             alleles.append(
                 dict(
@@ -153,7 +154,7 @@ def load_alleles(vcf, sample, chrom, start, end, trid):
                 )
             )
         return dict(
-            sample=sample, gt=list(gt), alleles=alleles, reference=r.ref.upper()
+            sample=sample, gt=gt, al=lengths, alleles=alleles, reference=r.ref.upper()
         )
 
 
@@ -220,7 +221,15 @@ def compare_locus(directory, child, chrom, start, end, trid, father, mother):
         raise ValueError("Expected an anchored, nonempty catalog interval")
     directory = Path(directory)
     family = {
-        role: load_alleles(directory / f"{s}.sorted.vcf.gz", s, chrom, start, end, trid)
+        role: load_alleles(
+            directory / f"{s}.sorted.vcf.gz",
+            s,
+            chrom,
+            start,
+            end,
+            trid,
+            parent=role in ("F", "M"),
+        )
         for role, s in [("F", father), ("M", mother), ("C", child)]
     }
     if len({item["reference"] for item in family.values()}) != 1:

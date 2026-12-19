@@ -103,7 +103,7 @@ fresh virtual environment. Use new output directories.
 
 ```bash
 python -m pip install . pytest==8.3.5
-python -m pytest tests/test_trio_local.py tests/test_trio_finalize.py tests/test_trio_review.py -q
+python -m pytest tests/test_trio_local.py tests/test_trio_finalize.py tests/test_trio_review.py tests/test_trio_parent_genotypes.py -q
 python -m tests.test_trio_review local-example
 python -m tests.test_trio_review replay --inputs local-example/inputs
 diff -u local-example/expected/review.json replay/review.json
@@ -124,7 +124,7 @@ matches. No HP or PS tags are required. The expected tier is
 | --- | --- |
 | Locus TSV | Header with child, father, mother, chrom, start, end, trid. Use three distinct sample identifiers. |
 | TRGT directory | For each sample S, indexed S.sorted.vcf.gz and S.spanning.sorted.bam. |
-| TRGT record | One PASS or unfiltered TRID at the supplied zero-based half-open interval. VCF POS equals start because REF includes a left anchor. GT and AL must be complete, diploid and length-consistent. |
+| TRGT record | One PASS or unfiltered TRID at the supplied zero-based half-open interval. VCF POS equals start because REF includes a left anchor. The child requires complete, consistent diploid GT and AL. Parental requirements are described below. |
 | BAM manifest TSV | Header with sample and bam. Use one distinct full-read BAM per sample and its index. Relative paths use the working directory. Verify sample identity externally when read groups lack SM. |
 | Reference | Indexed FASTA in the same coordinate system as the VCF and BAM files. |
 
@@ -183,3 +183,22 @@ record_ids and records containing names. Compatibility requires the same
 sample, locus, chromosome and type, a length ratio of at least 0.5 and at
 least two shared child-specific names across the rates. This annotation
 never promotes an event. The sweep's `RULE_PASS` files precede flank review.
+
+### Incomplete parental genotypes
+
+Both parents need two called GT copies, consistent AL lengths and all
+corresponding sequence models to pass local review. A homozygous call
+such as `1/1:100,100` has two copies but one distinct sequence for read
+counting. Depth on the observed copy of `1/.:100` cannot exclude inheritance
+from the missing copy. Only observed alleles enter diagnostic comparisons.
+
+Such events carry `INCOMPLETE_PARENT_GENOTYPE` and the affected roles
+(`F`, `M`) in `incomplete_parents`. They remain in `all_local_events.jsonl`
+as `REVIEW` and require review even with strong read support. Other conflicts
+may further lower the tier. Without any possible transmission the sweep
+records a locus warning in `provenance.json` instead of inventing an event.
+Regenerate caches lacking parental GT or indexed allele records before
+interpreting high-confidence calls.
+
+Run `python -m pytest tests/test_trio_parent_genotypes.py -q` to compare
+the indexed +60 bp example against its complete homozygous control.

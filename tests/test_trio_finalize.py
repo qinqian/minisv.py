@@ -12,7 +12,10 @@ def read(name, distance, parent_distance=100):
     return dict(
         name=name,
         length=1000,
-        distances={"C0.0": distance, "F0.0": parent_distance, "M0.0": parent_distance},
+        distances={
+            "C0.0": distance,
+            **{f"{r}{i}.0": parent_distance for r in "FM" for i in range(2)},
+        },
     )
 
 
@@ -21,7 +24,19 @@ def fixture():
     return dict(
         child="child",
         trid="chr1_100_200_TR",
-        models={"C0.0": "A" * 100, "F0.0": "A" * 160, "M0.0": "A" * 160},
+        models={
+            "C0.0": "A" * 100,
+            **{f"{r}{i}.0": "A" * 160 for r in "FM" for i in range(2)},
+        },
+        family={
+            r: dict(
+                gt=[1, 1],
+                alleles=[
+                    dict(index=i, length=160, sequences=["A" * 160]) for i in range(2)
+                ],
+            )
+            for r in "FM"
+        },
         full_reads={
             "C": [read("c1", 30), read("c2", 40), read("c3", 60)],
             "F": parents,
