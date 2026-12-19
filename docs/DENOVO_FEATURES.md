@@ -88,3 +88,117 @@ results before replacing individual files. Parsing or extraction errors leave
 prior results intact. Multiple renames do not form a crash-safe transaction.
 Split `matching_read_names` on commas before percent-decoding each name once.
 Duplicate and QC-failed alignments cannot supply locus support.
+
+## F03 | Local trio alleles and full-read review
+
+Use this Python API on a supplied set of diploid tandem-repeat loci. A positive
+delta means the child sequence is longer than the candidate parental allele.
+The inferred parental assignment can be ambiguous. Transmission scores do
+not establish phase. The result is a candidate tier, not a confirmed mutation.
+
+### Reproduce the synthetic trio
+
+Run these commands from the repository root on Linux with Python 3.12 in a
+fresh virtual environment. Use new output directories.
+
+```bash
+python -m pip install . pytest==8.3.5
+python -m pytest tests/test_trio_local.py tests/test_trio_finalize.py tests/test_trio_review.py tests/test_trio_parent_genotypes.py -q
+python -m tests.test_trio_review local-example
+python -m tests.test_trio_review replay --inputs local-example/inputs
+diff -u local-example/expected/review.json replay/review.json
+```
+
+The Actions artifact `local-trio-example` contains the indexed inputs and
+expected review. Unpack it under `local-example/` to run just the last two
+commands. The artificial child has one 150 bp allele and one 100 bp allele.
+The best reconstruction pairs the longer allele with a 100 bp paternal
+allele. Exactly three child molecules (two forward, one reverse) support
+the +50 bp change. Each parent has 12 spanning molecules and zero target
+matches. No HP or PS tags are required. The expected tier is
+`HIGH_CONFIDENCE_CANDIDATE`.
+
+### Input contract
+
+| Input | Required content |
+| --- | --- |
+| Locus TSV | Header with child, father, mother, chrom, start, end, trid. Use three distinct sample identifiers. |
+| TRGT directory | For each sample S, indexed S.sorted.vcf.gz and S.spanning.sorted.bam. |
+| TRGT record | One PASS or unfiltered TRID at the supplied zero-based half-open interval. VCF POS equals start because REF includes a left anchor. The child requires complete, consistent diploid GT and AL. Parental requirements are described below. |
+| BAM manifest TSV | Header with sample and bam. Use one distinct full-read BAM per sample and its index. Relative paths use the working directory. Verify sample identity externally when read groups lack SM. |
+| Reference | Indexed FASTA in the same coordinate system as the VCF and BAM files. |
+
+### Run on one family
+
+```python
+from pathlib import Path
+from minisv.trio_local import run_loci
+from minisv.trio_review import assign_tiers, review_cache
+
+run_loci("trgt", "loci.tsv", "local", bam_manifest="bams.tsv")
+events = []
+for path in sorted(Path("local").glob("*.json")):
+    events.extend(review_cache(path, "ref.fa", rate=0.08, minimum=50))
+reviewed = assign_tiers(events)
+```
+
+`run_loci` writes one JSON cache per child and TRID. Preserve the full BAMs
+at their recorded paths and regenerate caches when inputs change. Omitting
+the BAM manifest yields a diagnostic comparison only. Trimmed forward TRGT
+reads with TR and FL tags are summarized separately from the raw BAMs.
+The local and sweep writers require fresh destination directories.
+
+### Evidence and interpretation
+
+1. Compare child and parental sequences by global edit distance. Retain all
+   tied minimum-cost transmissions and group by child sequence and signed
+   length delta within a sample and locus. Equal-length heterozygotes keep
+   both sequences. The minimum absolute delta is inclusive.
+2. Project full reads with MAPQ 20–254 and 50 bp of additional span.
+   Exclude secondary, supplementary, duplicate, QC-failed and hard-clipped
+   alignments. Repeated eligible primary names are ambiguous. The child
+   model must be a closest match at the selected error rate and beat all
+   parental models by at least 10 edits on at least three child molecules.
+   Require at least ten spanning molecules in each parent and no parental
+   target match. A tie for the closest target still counts in a parent.
+3. Recompute support with 200 bp of reference on each side. Count edits
+   across the extended sequence and normalize by the projected read length
+   minus the reference flanks (minimum denominator one). Require both child
+   strands, adequate parental depth and at least three discriminating reads
+   per distinct parental allele. When a parent has two distinct sequences,
+   require a five-edit advantage over the alternative.
+4. Assign tiers together across siblings. Unresolved origin, single-strand
+   evidence or an exact sibling match triggers review. Inadequate parental
+   coverage, failed local rules, unresolved flanks, parental target support
+   or unvalidated ploidy block high confidence. The high-confidence tier
+   is restricted to human autosomes.
+
+For a separate threshold sweep, call `minisv.trio_finalize.run(manifest, output)`
+with a JSON manifest such as
+`{"samples":[{"sample":"kid","local_directory":"local"}]}`. Each directory
+must contain only that child's caches. Defaults are 5%, 6% and 8% with
+16 workers. The optional `c3_audit` path supplies JSON representations
+with sample, chrom, type, positive length, overlapping_local_loci, event_id,
+record_ids and records containing names. Compatibility requires the same
+sample, locus, chromosome and type, a length ratio of at least 0.5 and at
+least two shared child-specific names across the rates. This annotation
+never promotes an event. The sweep's `RULE_PASS` files precede flank review.
+
+### Incomplete parental genotypes
+
+Both parents need two called GT copies, consistent AL lengths and all
+corresponding sequence models to pass local review. A homozygous call
+such as `1/1:100,100` has two copies but one distinct sequence for read
+counting. Depth on the observed copy of `1/.:100` cannot exclude inheritance
+from the missing copy. Only observed alleles enter diagnostic comparisons.
+
+Such events carry `INCOMPLETE_PARENT_GENOTYPE` and the affected roles
+(`F`, `M`) in `incomplete_parents`. They remain in `all_local_events.jsonl`
+as `REVIEW` and require review even with strong read support. Other conflicts
+may further lower the tier. Without any possible transmission the sweep
+records a locus warning in `provenance.json` instead of inventing an event.
+Regenerate caches lacking parental GT or indexed allele records before
+interpreting high-confidence calls.
+
+Run `python -m pytest tests/test_trio_parent_genotypes.py -q` to compare
+the indexed +60 bp example against its complete homozygous control.

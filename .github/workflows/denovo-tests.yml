@@ -10,18 +10,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Check that poetry.lock matches the declared dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/poetry"
+          "$RUNNER_TEMP/poetry/bin/python" -m pip install poetry==1.8.3
+          "$RUNNER_TEMP/poetry/bin/poetry" check --lock
       - run: python -m pip install pre-commit==3.8.0
       - name: Check candidate modules and tests with repository hooks
         run: >-
           python -m pre_commit run --files
           .pre-commit-config.yaml .github/workflows/denovo-tests.yml
-          minisv/trio_alleles.py minisv/trio_prepare.py minisv/trio_vcf.py
-          tests/test_trgt_hypotheses.py tests/test_trio_candidate_inputs.py
-          tests/test_trio_vcf.py docs/DENOVO_FEATURES.md
-          .github/scripts/check_regressions.py
-          minisv/trio_io.py minisv/trio_locus.py
-          tests/test_trio_locus.py tests/test_trio_encoded_reads.py
-          tests/test_trio_candidate_locus.py tests/test_trio_output_paths.py
+          minisv/trio_*.py tests/test_trio_*.py tests/test_trgt_hypotheses.py
+          docs/DENOVO_FEATURES.md .github/scripts/check_regressions.py
   unit:
     runs-on: ubuntu-24.04
     steps:
@@ -40,6 +40,19 @@ jobs:
         with:
           name: trio-example
           path: trio-example/
+          if-no-files-found: error
+      - name: Replay the indexed local trio using the installed package
+        run: |
+          python -m tests.test_trio_review local-example
+          cp tests/test_trio_review.py "$RUNNER_TEMP/replay_local.py"
+          python -I "$RUNNER_TEMP/replay_local.py" "$RUNNER_TEMP/replayed" --inputs local-example/inputs
+          diff -u local-example/expected/review.json "$RUNNER_TEMP/replayed/review.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: local-trio-example
+          path: |
+            local-example/inputs/
+            local-example/expected/review.json
           if-no-files-found: error
       - name: Existing Python regression suite
         run: |
