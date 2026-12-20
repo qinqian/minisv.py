@@ -247,12 +247,33 @@ samples and agree with the child ID. A missing index is an input error.
 
 ### Evidence and limitations
 
-* DEL clusters use the same child and chromosome, both breakpoints within
-  20 bp of the representative and length ratio at least 0.8. A local
-  association suppresses the entire duplicate cluster. Compare the reference
-  and deletion templates, requiring three reference-specific reads in each
-  parent. This measures reference support without establishing both parental
-  genotypes. No TRGT genotype is inferred from depth.
+* DEL grouping combines only the same child, chromosome and exact deleted
+  reference interval. Each allele must pass the FASTA check before scoring.
+  Nearby intervals (both breakpoints within 20 bp and length ratio at least
+  0.8) produce separate jobs. Pass each group returned by `group_calls`
+  intact to `review_deletion`. To separate competing deletions, at least
+  three child reads across both strands must favor the proposed template
+  by ten edits over every neighbor in the same reference window. Otherwise
+  retain both representations for review with `POSSIBLE_C3_DUPLICATE`.
+  An F03 association sets `POSSIBLE_LOCAL_DUPLICATE` on the linked interval
+  and preserves its IDs. A shared read or a similar length cannot establish
+  identity between reference-relative and parent-relative calls.
+* DEL parental review reports spanning and informative depth separately.
+  The primary comparison uses 200 bp on each side. A second comparison
+  projects each parental read across the deletion with 50 bp per side to
+  isolate the junction from nearby variation. It uses the same error limit
+  and can only block confidence. See `breakpoint_target_names` for additional
+  matches. Each parent needs ten informative molecules and at least three
+  reference-specific reads. Unresolved reads cannot fill the depth minimum.
+  Even one unresolved read favoring the deletion by ten edits triggers
+  review. A parental target match takes precedence as conflicting evidence.
+* For DEL, count reference-specific molecules with integer HP 1 or 2 and a
+  nonnegative integer PS separately by parent and phase set. A block with
+  at least three such molecules is usable for this check. If usable blocks
+  exist, at least one must cover both homologs. Otherwise the event carries
+  `PARENT_HAPLOTYPE_COVERAGE_UNRESOLVED` and requires review. Never pool
+  HP numbers across blocks. Unphased reads still undergo the read-based
+  checks. Neither depth nor the presence of tags proves a parental genotype.
 * INS requires one unambiguous spanning projection per parental haplotype.
   Reusing a single source contig cannot establish two paths. Identical
   sequences from distinct paths count once per parent. Require three

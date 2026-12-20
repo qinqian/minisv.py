@@ -1,6 +1,6 @@
-"""Reference-allele review of C3 calls without a compatible catalog event."""
+"""Reference-allele review of C3 deletions, including unresolved local links."""
 
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from pathlib import Path
 
 import edlib
@@ -8,6 +8,9 @@ import pysam
 
 from .trio_local import validate_bams
 from .trio_locus import query_interval
+
+FLANK = 200
+JUNCTION_FLANK = 50
 
 
 def indexed_fasta(path):
@@ -45,7 +48,15 @@ def validate_trio(bams, sample, rate, chrom, reference_length):
             seen.update(names)
 
 
-def spanning_reads(bam, chrom, left, right):
+def _project_sequence(read, interval):
+    """Slice BAM SEQ in reference orientation using forward-molecule coordinates."""
+    lo, hi = interval
+    if read.is_reverse:
+        lo, hi = read.query_length - hi, read.query_length - lo
+    return read.query_sequence[lo:hi].upper()
+
+
+def spanning_reads(bam, chrom, left, right, *, junction=None):
     """Collect unambiguous primary molecules in reference orientation."""
     rows = {}
     with pysam.AlignmentFile(bam, "rb", require_index=True) as source:
@@ -59,22 +70,26 @@ def spanning_reads(bam, chrom, left, right):
             if name in rows:
                 rows[name] = None
                 continue
-            lo, hi = interval
-            # BAM stores SEQ in reference orientation, including for reverse reads.
-            if read.is_reverse:
-                lo, hi = read.query_length - hi, read.query_length - lo
             rows[name] = None
-            sequence = read.query_sequence[lo:hi].upper()
-            if sequence and not set(sequence) - set("ACGT"):
-                rows[name] = dict(name=name, reverse=read.is_reverse, sequence=sequence)
+            sequence = _project_sequence(read, interval)
+            if not sequence or set(sequence) - set("ACGT"):
+                continue
+            row = dict(name=name, reverse=read.is_reverse, sequence=sequence)
+            if junction is not None:
+                inner = query_interval(read, *junction, 0)
+                row["junction"] = _project_sequence(read, inner) if inner else ""
+                for tag in ("HP", "PS"):
+                    if read.has_tag(tag):
+                        row[tag] = read.get_tag(tag)
+            rows[name] = row
     return [row for row in rows.values() if row is not None]
 
 
 def group_calls(rows, minimum=50):
-    """Cluster reference deletions and suppress clusters linked to local events."""
+    """Group exact reference intervals. Nearby intervals remain separate jobs."""
     if isinstance(minimum, bool) or not isinstance(minimum, int) or minimum < 30:
         raise ValueError("Minimum length must be an integer of at least 30 bp")
-    by_chrom = defaultdict(list)
+    groups = defaultdict(list)
     for row in rows:
         if row["type"] != "DEL" or row["basis"] != "REFERENCE":
             continue
@@ -91,50 +106,121 @@ def group_calls(rows, minimum=50):
             )
         if row["length"] < minimum:
             continue
-        by_chrom[(row["sample"], row["chrom"])].append(row)
-    groups = {}
-    for (sample, chrom), calls in by_chrom.items():
-        clusters = []
-        for call in sorted(calls, key=lambda x: (x["pos0"], -x["length"])):
-            start, end = call["pos0"] + 1, call["pos0"] + 1 + call["length"]
-            match = next(
-                (
-                    cluster
-                    for cluster in clusters
-                    if abs(start - cluster[0]["pos0"] - 1) <= 20
-                    and abs(end - cluster[0]["pos0"] - 1 - cluster[0]["length"]) <= 20
-                    and min(call["length"], cluster[0]["length"])
-                    / max(call["length"], cluster[0]["length"])
-                    >= 0.8
-                ),
-                None,
-            )
-            if match is None:
-                clusters.append([call])
-            else:
-                match.append(call)
-        for cluster in clusters:
-            if not any(call.get("compatible_local_event_ids") for call in cluster):
-                representative = cluster[0]
-                groups[
-                    (sample, chrom, representative["pos0"], representative["length"])
-                ] = cluster
-    return groups
+        key = row["sample"], row["chrom"], row["pos0"], row["length"]
+        groups[key].append(row)
+
+    # Proximity proposes competing templates, never identity. Do not mutate
+    # the input records or propagate a local link across intervals.
+    nearby = defaultdict(deque)
+    result = {}
+    for key in sorted(groups):
+        sample, chrom, pos, length = key
+        previous = nearby[sample, chrom]
+        while previous and pos - previous[0][0] > 20:
+            previous.popleft()
+        neighbors = []
+        group = [dict(row, nearby_deletions=neighbors) for row in groups[key]]
+        result[key] = group
+        for other_pos, other_length, other_neighbors in previous:
+            if (
+                abs(pos + length - other_pos - other_length) <= 20
+                and min(length, other_length) / max(length, other_length) >= 0.8
+            ):
+                neighbors.append((other_pos, other_length))
+                other_neighbors.append((pos, length))
+        previous.append((pos, length, neighbors))
+    return result
+
+
+def _target_match(seq, ref, alt, rate):
+    """A short-window match may veto confidence but never increase child support."""
+    if not seq:
+        return False
+    distance = edlib.align(seq, alt)["editDistance"]
+    return (
+        distance / len(seq) <= rate
+        and distance <= edlib.align(seq, ref)["editDistance"]
+    )
+
+
+def _deletion_support(reads, ref, alt, rate, parent):
+    alt_reads, targets, rescued, unresolved = [], [], [], []
+    ref_count = 0
+    uncertain_targets = []
+    trim = FLANK - JUNCTION_FLANK
+    phase = defaultdict(Counter)
+    for read in reads:
+        name, seq = read["name"], read["sequence"]
+        d_alt = edlib.align(seq, alt)["editDistance"]
+        d_ref = edlib.align(seq, ref)["editDistance"]
+        if d_alt <= d_ref and d_alt / len(seq) <= rate:
+            targets.append(name)
+            if d_ref - d_alt >= 10:
+                alt_reads.append(read)
+        elif parent and _target_match(
+            read["junction"], ref[trim:-trim], alt[trim:-trim], rate
+        ):
+            targets.append(name)
+            rescued.append(name)
+        elif d_alt - d_ref >= 10 and d_ref / len(seq) <= rate:
+            ref_count += 1
+            hp, ps = read.get("HP"), read.get("PS")
+            if isinstance(hp, int) and hp in (1, 2) and isinstance(ps, int) and ps >= 0:
+                phase[ps][hp] += 1
+        else:
+            unresolved.append(name)
+            if d_ref - d_alt >= 10:
+                uncertain_targets.append(name)
+    support = dict(
+        depth=len(reads),
+        alt_specific=len(alt_reads),
+        ref_specific=ref_count,
+        target_names=targets,
+        alt_names=[r["name"] for r in alt_reads],
+        alt_strands=dict(
+            Counter("reverse" if r["reverse"] else "forward" for r in alt_reads)
+        ),
+    )
+    if parent:
+        support.update(
+            informative_depth=ref_count + len(targets),
+            unresolved_names=unresolved,
+            unresolved_target_names=uncertain_targets,
+            breakpoint_target_names=rescued,
+            reference_by_phase_set={
+                str(ps): dict(counts) for ps, counts in phase.items()
+            },
+        )
+    return support, alt_reads
+
+
+def _distinct_child_evidence(alt_reads, alt, other):
+    """Compare child molecules to competing deletions on the same reference window."""
+    unique = []
+    for read in alt_reads:
+        seq = read["sequence"]
+        distance = edlib.align(seq, alt)["editDistance"]
+        if all(
+            edlib.align(seq, template)["editDistance"] - distance >= 10
+            for template in other
+        ):
+            unique.append(read)
+    return unique
 
 
 def review_deletion(job):
-    """Compare one unlinked C3 cluster to reference and deletion templates."""
+    """Compare one exact C3 interval to reference and deletion templates."""
     calls, reference, bams, rate, family_id = job
+    calls = list(calls)
     groups = list(group_calls(calls, minimum=30).values())
     if len(groups) != 1 or len(groups[0]) != len(calls):
-        raise ValueError("Expected one unlinked reference deletion cluster")
-    calls = groups[0]
+        raise ValueError("Expected one reference deletion cluster")
     first = calls[0]
     chrom, pos0, length = first["chrom"], first["pos0"], first["length"]
     start = pos0 + 1
     end = start + length
-    left = max(0, start - 200)
-    right = end + 200
+    left = start - FLANK
+    right = end + FLANK
     record_ids = sorted({rid for call in calls for rid in call["record_ids"]})
     result = dict(
         event_id=f"{first['sample']}.C3ONLY.{chrom}.{start}.{end}.DEL",
@@ -150,13 +236,22 @@ def review_deletion(job):
         branches=["C3_ONLY_REFERENCE_ALLELE"],
         c3_event_ids=[call["event_id"] for call in calls],
         c3_record_ids=record_ids,
+        compatible_local_event_ids=sorted(
+            {
+                link
+                for call in calls
+                for link in call.get("compatible_local_event_ids", [])
+            }
+        ),
         audit_flags=sorted(
             {flag for call in calls for flag in call.get("audit_flags", [])}
         ),
     )
+    if result["compatible_local_event_ids"]:
+        result["audit_flags"].append("POSSIBLE_LOCAL_DUPLICATE")
     with indexed_fasta(reference) as fasta:
         if (
-            start < 200
+            left < 0
             or chrom not in fasta.references
             or right > fasta.get_reference_length(chrom)
         ):
@@ -202,38 +297,52 @@ def review_deletion(job):
     result["reference_allele"] = ref
     result["child_sequence"] = alt
     result["trid"] = f"C3ONLY_{chrom}_{start}_{end}"
-    if len(ref) != length + 400 or set(ref) - set("ACGT"):
+    if len(ref) != length + 2 * FLANK or set(ref) - set("ACGT"):
         result["audit_flags"].append("REFERENCE_ALLELE_UNRESOLVED")
         result["tier"] = "INSUFFICIENT_OR_CONFLICTING_EVIDENCE"
         return result
     supports = {}
-    for role, bam in bams.items():
-        reads = spanning_reads(bam, chrom, left, right)
-        alt_reads = []
-        targets = []
-        ref_count = 0
-        for read in reads:
-            seq = read["sequence"]
-            d_alt = edlib.align(seq, alt)["editDistance"]
-            d_ref = edlib.align(seq, ref)["editDistance"]
-            if d_alt <= d_ref and d_alt / len(seq) <= rate:
-                targets.append(read["name"])
-                if d_ref - d_alt >= 10:
-                    alt_reads.append(read)
-            if d_alt - d_ref >= 10 and d_ref / len(seq) <= rate:
-                ref_count += 1
-        supports[role] = dict(
-            depth=len(reads),
-            alt_specific=len(alt_reads),
-            ref_specific=ref_count,
-            target_names=targets,
-            alt_names=[r["name"] for r in alt_reads],
-            alt_strands=dict(
-                Counter("reverse" if r["reverse"] else "forward" for r in alt_reads)
-            ),
-        )
-    result["flank_recheck"] = supports
     flags = result["audit_flags"]
+    for role in ("C", "F", "M"):
+        parent = role != "C"
+        reads = spanning_reads(
+            bams[role],
+            chrom,
+            left,
+            right,
+            junction=(start - JUNCTION_FLANK, end + JUNCTION_FLANK) if parent else None,
+        )
+        supports[role], alt_reads = _deletion_support(reads, ref, alt, rate, parent)
+        if not parent:
+            nearby = sorted(
+                {
+                    tuple(span)
+                    for call in calls
+                    for span in call.get("nearby_deletions", [])
+                }
+            )
+            if nearby:
+                others = [
+                    ref[: p + 1 - left] + ref[p + 1 - left + n :] for p, n in nearby
+                ]
+                unique = _distinct_child_evidence(alt_reads, alt, others)
+                result["nearby_deletions"] = nearby
+                result["distinct_child_names"] = [r["name"] for r in unique]
+                if len(unique) < 3 or len({r["reverse"] for r in unique}) < 2:
+                    flags.append("POSSIBLE_C3_DUPLICATE")
+    result["flank_recheck"] = supports
+    for role in ("F", "M"):
+        evidence = supports[role]
+        if evidence["depth"] >= 10 and evidence["informative_depth"] < 10:
+            flags.append("PARENT_INFORMATIVE_DEPTH_LT_MIN")
+        if evidence["unresolved_target_names"]:
+            flags.append("PARENT_DELETION_SIGNAL_UNRESOLVED")
+        blocks = evidence["reference_by_phase_set"].values()
+        # HP numbers are comparable only within one PS. Sparse tags are
+        # inconclusive; never combine HP1 and HP2 from different blocks.
+        usable = [counts for counts in blocks if sum(counts.values()) >= 3]
+        if usable and not any(len(counts) == 2 for counts in usable):
+            flags.append("PARENT_HAPLOTYPE_COVERAGE_UNRESOLVED")
     if supports["C"]["alt_specific"] < 3:
         flags.append("CHILD_SUPPORT_NOT_REPRODUCED_WITH_FLANKS")
     if min(supports[r]["depth"] for r in ("F", "M")) < 10:
