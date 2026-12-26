@@ -1,7 +1,6 @@
 """Concrete C3 insertion review against four assembly-derived parent paths.
 
-No truth coordinates are used. Target testing stays local; parent readability
-can use larger windows without treating neighboring variants as the target.
+Parent readability and veto-only searches for shared alleles are independent.
 """
 import hashlib
 import re
@@ -11,6 +10,11 @@ from pathlib import Path
 import edlib
 
 from .trio_c3_only import indexed_fasta, spanning_reads, validate_trio
+from .trio_parent_placement import (
+    JUNCTION_FLANK,
+    check_parent_placements,
+    pending_checks,
+)
 
 
 def reverse_complement(sequence):
@@ -181,6 +185,7 @@ def review_insertion(job):
         start=pos0 + len(ref),
         end=pos0 + len(ref),
         type="INS",
+        parent_placement_check=pending_checks(),
         delta=length,
         basis="REFERENCE",
         variant_class="de_novo_indel" if length < 50 else "de_novo_SV",
@@ -279,11 +284,19 @@ def review_insertion(job):
             specific=len(specific),
             target=sum(r["target"] for r in details[role]),
             specific_names=[r["name"] for r in specific],
+            target_names=[r["name"] for r in details[role] if r["target"]],
             strands=dict(
                 Counter("reverse" if r["reverse"] else "forward" for r in specific)
             ),
         )
     result["flank_recheck"], result["read_evidence"] = support, details
+    backgrounds = set()
+    for seq, at in [(refseq, anchor - left), *paths.values()]:
+        if min(at, len(seq) - at) >= JUNCTION_FLANK:
+            before, after = seq[at - JUNCTION_FLANK : at], seq[at : at + JUNCTION_FLANK]
+            backgrounds.add((before + after, before + inserted + after))
+    with indexed_fasta(reference) as fasta:
+        check_parent_placements(result, bams, fasta, rate, raw, backgrounds)
     attempts = []
     for flank in (200, 500, 1000, 2000, 5000):
         pl, pr = anchor - flank, anchor + flank
@@ -330,6 +343,7 @@ def review_insertion(job):
         flags.append("PARENT_TARGET_AFTER_FLANK_RECHECK")
     if chrom.removeprefix("chr") not in {str(i) for i in range(1, 23)}:
         flags.append("PLOIDY_NOT_VALIDATED")
+    result["audit_flags"] = sorted(set(flags))
     result["tier"] = (
         "HIGH_CONFIDENCE_CANDIDATE"
         if not flags

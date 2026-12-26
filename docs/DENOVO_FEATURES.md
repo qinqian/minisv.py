@@ -260,7 +260,7 @@ samples and agree with the child ID. A missing index is an input error.
   identity between reference-relative and parent-relative calls.
 * DEL parental review reports spanning and informative depth separately.
   The primary comparison uses 200 bp on each side. A second comparison
-  projects each parental read across the deletion with 50 bp per side to
+  projects each full-window parental read with 50 bp per side to
   isolate the junction from nearby variation. It uses the same error limit
   and can only block confidence. See `breakpoint_target_names` for additional
   matches. Each parent needs ten informative molecules and at least three
@@ -279,8 +279,28 @@ samples and agree with the child ID. A missing index is an input error.
   sequences from distinct paths count once per parent. Require three
   discriminating reads per distinct sequence with a five-edit advantage
   over the other haplotype when distinct. Readability can use 200, 500,
-  1000, 2000 or 5000 bp flanks. Target testing always uses 200 bp per side.
+  1000, 2000 or 5000 bp flanks. The primary target test uses 200 bp per side.
   Linked insertions carry `POSSIBLE_LOCAL_DUPLICATE` for reconciliation.
+* For INS and DEL, fetch an independent junction window with 50 bp on
+  each side. Only molecules absent from the full window can add a short
+  match. A match sets `SHORT_JUNCTION_PARENT_SUPPORT` without adding depth
+  or phase support. A full-window target retains the original conflict rule.
+* A different CIGAR placement of the same gap type, between half and twice
+  the candidate length, proposes a comparison, not a match. Project child
+  and parent reads over both placements with up to 50 extra bases per side,
+  trimming the two sides independently. Both child and parent must favor
+  ALT over REF by ten edits. The parent must also favor the child sequence
+  over REF by ten edits, within the error limit. This prevents a different
+  shared variant from explaining the match. `SHIFTED_PARENT_SUPPORT` blocks
+  high confidence. A plausible shift without a conclusive comparison sets
+  `PLACEMENT_CHECK_INCONCLUSIVE`. Neither can establish parental reference
+  depth for DEL. This check does not resolve arbitrary split alignments.
+* `parent_placement_check` reports each parent separately: `SKIPPED` on
+  early exit, `INCONCLUSIVE` for insufficient evidence, `MATCH` for support,
+  or `NEGATIVE` for no match among the tested molecules. After testing,
+  inspect `full_names`, `short_names`, `shifted_names` and `unresolved_names`.
+  No match is not proof of parental absence. Readability fallback must
+  preserve all placement flags; it cannot resolve a skipped check.
 * Both paths require concrete reference flanks, MAPQ 20–254, at least three
   distinct child molecules across both strands with a ten-edit advantage,
   and ten spanning molecules per parent. A parental target match within the

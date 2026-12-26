@@ -474,3 +474,173 @@ def test_shifted_repeat_alleles_are_retained_without_double_promotion(tmp_path):
         assert result["flank_recheck"]["C"]["alt_specific"] == 5
         assert result["distinct_child_names"] == []
         assert result["tier"] == "REVIEW_REQUIRED"
+
+
+def indexed_trio(tmp_path, seq, molecules):
+    """Write sorted indexed BAMs. Each tuple is (name, start, CIGAR, SEQ)."""
+    ref = tmp_path / "genome.fa"
+    ref.write_text(f">chr1\n{seq}\n")
+    pysam.faidx(str(ref))
+    bams = {}
+    for role in "CFM":
+        path = tmp_path / f"{role}.indexed.bam"
+        with pysam.AlignmentFile(
+            path, "wb", header={"SQ": [{"SN": "chr1", "LN": len(seq)}]}
+        ) as dst:
+            for i, (name, start, cigar, bases) in enumerate(
+                sorted(molecules[role], key=lambda m: m[1])
+            ):
+                read = pysam.AlignedSegment()
+                read.query_name = name
+                read.reference_id = 0
+                read.reference_start = start
+                read.flag = 16 if i % 2 else 0
+                read.mapping_quality = 60
+                read.query_sequence = bases
+                read.cigarstring = cigar
+                dst.write(read)
+        pysam.index(str(path))
+        bams[role] = str(path)
+    return str(ref), bams
+
+
+def add_junction_read(job, tmp_path, role, side, flank, phased, *, insertion=""):
+    ref, bams = job[1:3]
+    with pysam.FastaFile(ref) as fasta:
+        seq = fasta.fetch("chr1")
+    start = 401
+    end = start if insertion else start + 60
+    left, right = (flank, 250) if side == "left" else (250, flank)
+    gap = f"{len(insertion)}I" if insertion else "60D"
+    path = tmp_path / "carrier.bam"
+    with pysam.AlignmentFile(bams[role]) as src, pysam.AlignmentFile(
+        path, "wb", template=src
+    ) as dst:
+        for i, read in enumerate(src):
+            if phased:
+                read.set_tag("HP", 1 + i % 2)
+                read.set_tag("PS", 100)
+            dst.write(read)
+        read.query_name = "carrier"
+        read.reference_start = start - left
+        read.query_sequence = (
+            seq[start - left : start] + insertion + seq[end : end + right]
+        )
+        read.cigarstring = f"{left}M{gap}{right}M"
+        dst.write(read)
+    pysam.index(str(path))
+    bams[role] = str(path)
+
+
+def assert_junction(result, role, flank):
+    support = result["flank_recheck"][role]
+    assert support["depth"] == 12 + (flank == 200)
+    if flank == 200:
+        assert result["tier"] == "INSUFFICIENT_OR_CONFLICTING_EVIDENCE"
+        assert "PARENT_TARGET_AFTER_FLANK_RECHECK" in result["audit_flags"]
+    elif flank >= 50:
+        assert result["tier"] == "REVIEW_REQUIRED"
+        assert "SHORT_JUNCTION_PARENT_SUPPORT" in result["audit_flags"]
+    else:
+        assert result["tier"] == "HIGH_CONFIDENCE_CANDIDATE"
+    audit = result["parent_placement_check"][role]
+    assert audit["short_names"] == (["carrier"] if 50 <= flank < 200 else [])
+    assert audit["full_names"] == (["carrier"] if flank == 200 else [])
+    assert audit["status"] == ("MATCH" if flank >= 50 else "NEGATIVE")
+
+
+@pytest.mark.parametrize("role", ["F", "M"])
+@pytest.mark.parametrize("side", ["left", "right"])
+@pytest.mark.parametrize("flank", [49, 50, 199, 200])
+@pytest.mark.parametrize("phased", [False, True])
+def test_independent_deletion_junction(tmp_path, role, side, flank, phased):
+    job = (calls(), *fixture(tmp_path), 0.08, "family")
+    add_junction_read(job, tmp_path, role, side, flank, phased)
+    result = review_deletion(job)
+    assert_junction(result, role, flank)
+    assert result["flank_recheck"][role]["informative_depth"] == 12 + (flank == 200)
+
+
+@pytest.mark.parametrize("role", ["F", "M"])
+@pytest.mark.parametrize("start,other", [(1450, 1750), (1750, 1450)])
+@pytest.mark.parametrize(
+    "mode", ["shifted", "one_error", "same", "reference", "unrelated"]
+)
+def test_shifted_deletion_in_repeat(tmp_path, role, start, other, mode):
+    rng = random.Random(42)
+    seq = (
+        "".join(rng.choices("ACGT", k=850))
+        + "ACG" * 400
+        + "".join(rng.choices("ACGT", k=950))
+    )
+    allele = seq[:start] + seq[start + 60 :]
+    assert allele == seq[:other] + seq[other + 60 :]
+    reads = {}
+    for sample in "CFM":
+        reads[sample] = []
+        for i in range(12):
+            item = (f"{sample}{i}", 0, "3000M", seq)
+            if i < 6 and (sample == "C" or (sample == role and mode != "reference")):
+                pos = (
+                    start
+                    if sample == "C" or mode == "same"
+                    else (2200 if mode == "unrelated" else other)
+                )
+                item = (
+                    item[0],
+                    0,
+                    f"{pos}M60D{2940-pos}M",
+                    seq[:pos] + seq[pos + 60 :],
+                )
+                if sample == role and mode == "one_error":
+                    bases = item[3]
+                    index = 1610
+                    base = "C" if bases[index] == "A" else "A"
+                    item = (*item[:3], bases[:index] + base + bases[index + 1 :])
+            reads[sample].append(item)
+    call = concrete_call(calls()[0], seq, start, start + 60)
+    result = review_deletion(
+        ([call], *indexed_trio(tmp_path, seq, reads), 0.08, "family")
+    )
+    if mode in ("shifted", "one_error"):
+        assert result["tier"] == "REVIEW_REQUIRED"
+        assert "SHIFTED_PARENT_SUPPORT" in result["audit_flags"]
+        assert result["parent_placement_check"][role]["shifted_names"] == [
+            f"{role}{i}" for i in range(6)
+        ]
+        assert result["flank_recheck"][role]["ref_specific"] == 6
+    elif mode == "same":
+        assert result["tier"] == "INSUFFICIENT_OR_CONFLICTING_EVIDENCE"
+    else:
+        assert result["tier"] == "HIGH_CONFIDENCE_CANDIDATE"
+
+
+@pytest.mark.parametrize("role", ["F", "M"])
+@pytest.mark.parametrize("upstream", [True, False])
+def test_shared_distant_gap_is_not_the_target(tmp_path, role, upstream):
+    # The same 96 bp deletion in child and parent can make the two reads
+    # closer than parent vs REF, although only the child has the target.
+    seq = "".join(random.Random(112).choices("ACGT", k=5000))
+    start, other = (3100, 500) if upstream else (500, 3100)
+    reads = {sample: [] for sample in "CFM"}
+    for sample in reads:
+        for i in range(12):
+            cuts = []
+            if i < 6 and sample in ("C", role):
+                cuts.append((other, 96))
+                if sample == "C":
+                    cuts.append((start, 60))
+            pos, cigar, bases = 0, "", ""
+            for at, length in sorted(cuts):
+                cigar += f"{at-pos}M{length}D"
+                bases += seq[pos:at]
+                pos = at + length
+            reads[sample].append(
+                (f"{sample}{i}", 0, cigar + f"{len(seq)-pos}M", bases + seq[pos:])
+            )
+    call = concrete_call(calls()[0], seq, start, start + 60)
+    result = review_deletion(
+        ([call], *indexed_trio(tmp_path, seq, reads), 0.08, "family")
+    )
+    assert result["tier"] == "HIGH_CONFIDENCE_CANDIDATE"
+    assert result["parent_placement_check"][role]["status"] == "NEGATIVE"

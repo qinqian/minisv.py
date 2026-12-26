@@ -8,9 +8,14 @@ import pysam
 
 from .trio_local import validate_bams
 from .trio_locus import query_interval
-
-FLANK = 200
-JUNCTION_FLANK = 50
+from .trio_parent_placement import (
+    FLANK,
+    JUNCTION_FLANK,
+    check_parent_placements,
+    pending_checks,
+    project_sequence,
+    unique_reads,
+)
 
 
 def indexed_fasta(path):
@@ -48,41 +53,22 @@ def validate_trio(bams, sample, rate, chrom, reference_length):
             seen.update(names)
 
 
-def _project_sequence(read, interval):
-    """Slice BAM SEQ in reference orientation using forward-molecule coordinates."""
-    lo, hi = interval
-    if read.is_reverse:
-        lo, hi = read.query_length - hi, read.query_length - lo
-    return read.query_sequence[lo:hi].upper()
-
-
 def spanning_reads(bam, chrom, left, right, *, junction=None):
     """Collect unambiguous primary molecules in reference orientation."""
-    rows = {}
-    with pysam.AlignmentFile(bam, "rb", require_index=True) as source:
-        for read in source.fetch(chrom, left, right):
-            name = read.query_name
-            if not name or name == "*" or not 20 <= read.mapping_quality < 255:
-                continue
-            interval = query_interval(read, left, right, 0)
-            if interval is None:
-                continue
-            if name in rows:
-                rows[name] = None
-                continue
-            rows[name] = None
-            sequence = _project_sequence(read, interval)
-            if not sequence or set(sequence) - set("ACGT"):
-                continue
-            row = dict(name=name, reverse=read.is_reverse, sequence=sequence)
-            if junction is not None:
-                inner = query_interval(read, *junction, 0)
-                row["junction"] = _project_sequence(read, inner) if inner else ""
-                for tag in ("HP", "PS"):
-                    if read.has_tag(tag):
-                        row[tag] = read.get_tag(tag)
-            rows[name] = row
-    return [row for row in rows.values() if row is not None]
+    rows = []
+    for name, read in unique_reads(bam, chrom, left, right).items():
+        sequence = project_sequence(read, query_interval(read, left, right, 0))
+        if not sequence or set(sequence) - set("ACGT"):
+            continue
+        row = dict(name=name, reverse=read.is_reverse, sequence=sequence)
+        if junction is not None:
+            inner = query_interval(read, *junction, 0)
+            row["junction"] = project_sequence(read, inner) if inner else ""
+            for tag in ("HP", "PS"):
+                if read.has_tag(tag):
+                    row[tag] = read.get_tag(tag)
+        rows.append(row)
+    return rows
 
 
 def group_calls(rows, minimum=50):
@@ -230,6 +216,7 @@ def review_deletion(job):
         start=start,
         end=end,
         type="DEL",
+        parent_placement_check=pending_checks(),
         delta=-length,
         variant_class="de_novo_indel" if length < 50 else "de_novo_SV",
         basis="REFERENCE",
@@ -301,6 +288,7 @@ def review_deletion(job):
         result["audit_flags"].append("REFERENCE_ALLELE_UNRESOLVED")
         result["tier"] = "INSUFFICIENT_OR_CONFLICTING_EVIDENCE"
         return result
+    full_reads = {}
     supports = {}
     flags = result["audit_flags"]
     for role in ("C", "F", "M"):
@@ -312,6 +300,7 @@ def review_deletion(job):
             right,
             junction=(start - JUNCTION_FLANK, end + JUNCTION_FLANK) if parent else None,
         )
+        full_reads[role] = reads
         supports[role], alt_reads = _deletion_support(reads, ref, alt, rate, parent)
         if not parent:
             nearby = sorted(
@@ -331,8 +320,22 @@ def review_deletion(job):
                 if len(unique) < 3 or len({r["reverse"] for r in unique}) < 2:
                     flags.append("POSSIBLE_C3_DUPLICATE")
     result["flank_recheck"] = supports
+    trim = FLANK - JUNCTION_FLANK
+    with indexed_fasta(reference) as fasta:
+        check_parent_placements(
+            result, bams, fasta, rate, full_reads, [(ref[trim:-trim], alt[trim:-trim])]
+        )
     for role in ("F", "M"):
         evidence = supports[role]
+        audit = result["parent_placement_check"][role]
+        # The original local slice of a shifted carrier can look like REF.
+        # Do not use it to establish reference or phased coverage.
+        excluded = set(audit["shifted_names"] + audit["unresolved_names"])
+        if excluded:
+            retained = [r for r in full_reads[role] if r["name"] not in excluded]
+            clean, _ = _deletion_support(retained, ref, alt, rate, True)
+            for key in ("reference_by_phase_set", "ref_specific", "informative_depth"):
+                evidence[key] = clean[key]
         if evidence["depth"] >= 10 and evidence["informative_depth"] < 10:
             flags.append("PARENT_INFORMATIVE_DEPTH_LT_MIN")
         if evidence["unresolved_target_names"]:

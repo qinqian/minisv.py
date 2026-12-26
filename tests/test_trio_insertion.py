@@ -99,6 +99,9 @@ def test_parent_neighbor_is_not_the_target(tmp_path):
 def test_symbolic_insertion_and_29_bp_rejected(tmp_path):
     job = list(fixture(tmp_path))
     job[0]["alt"] = "<INS>"
+    assert review_insertion(job)["parent_placement_check"] == {
+        role: {"status": "SKIPPED"} for role in "FM"
+    }
     assert review_insertion(job)["tier"] == "INSUFFICIENT_OR_CONFLICTING_EVIDENCE"
     job[0]["alt"] = job[0]["ref"] + "A" * 29
     job[0]["length"] = 29
@@ -259,3 +262,114 @@ def test_longer_flanks_resolve_parent_paths_without_changing_child_test(tmp_path
     assert [
         row["discriminating_reads"] for row in result["parent_allele_coverage"]["F"]
     ] == [6, 6]
+
+
+@pytest.mark.parametrize("role", ["F", "M"])
+@pytest.mark.parametrize("side", ["left", "right"])
+@pytest.mark.parametrize("flank", [49, 50, 199, 200])
+@pytest.mark.parametrize("phased", [False, True])
+def test_independent_insertion_junction(tmp_path, role, side, flank, phased):
+    from tests.test_trio_c3_only import add_junction_read, assert_junction
+
+    job = fixture(tmp_path)
+    add_junction_read(
+        job, tmp_path, role, side, flank, phased, insertion=job[0]["alt"][1:]
+    )
+    result = review_insertion(job)
+    assert_junction(result, role, flank)
+    assert result["flank_recheck"][role]["target"] == int(flank == 200)
+
+
+def insertion_job(tmp_path, role, direction, mode):
+    from tests.test_trio_c3_only import indexed_trio
+
+    rng = random.Random(94)
+    # A tandem copy allows the aligner to rotate the inserted sequence.
+    repeat = "".join(rng.choices("ACGT", k=3616))
+    seq = (
+        "".join(rng.choices("ACGT", k=350))
+        + repeat
+        + "".join(rng.choices("ACGT", k=350))
+    )
+    anchor = 2100
+    other = anchor + 985 * direction
+    carrier = seq[:350] + repeat + seq[350:]
+    inserted = carrier[anchor : anchor + 3616]
+    for pos in (anchor, other):
+        assert carrier[:pos] + carrier[pos + 3616 :] == seq
+    reads = {}
+    for sample in "CFM":
+        reads[sample] = []
+        for i in range(12):
+            item = (f"{sample}{i}", 0, f"{len(seq)}M", seq)
+            if i < 6 and (sample == "C" or (sample == role and mode != "reference")):
+                pos = anchor if sample == "C" else other
+                bases = carrier
+                if sample == role and mode in ("unrelated", "unrelated_short_child"):
+                    bases = seq[:pos] + "G" * 3616 + seq[pos:]
+                lo, hi = 0, len(seq)
+                if mode == "asymmetric":
+                    lo, hi = min(anchor, other) - 215, max(anchor, other) + 20
+                    if direction < 0:
+                        lo, hi = min(anchor, other) - 20, max(anchor, other) + 215
+                if mode in ("no_overlap", "unrelated_short_child") and sample == "C":
+                    lo, hi = anchor - 250, anchor + 250
+                item = (item[0], lo, f"{pos-lo}M3616I{hi-pos}M", bases[lo : hi + 3616])
+            reads[sample].append(item)
+    ref, bams = indexed_trio(tmp_path, seq, reads)
+    haps = {}
+    n = len(seq)
+    for key in ("F0", "F1", "M0", "M1"):
+        fa = tmp_path / f"{key}.fa"
+        fa.write_text(f">ctg\n{seq}\n")
+        pysam.faidx(str(fa))
+        paf = tmp_path / f"{key}.paf"
+        paf.write_text(
+            f"ctg\t{n}\t0\t{n}\t+\tchr1\t{n}\t0\t{n}\t{n}\t{n}\t60\tcs:Z::{n}\n"
+        )
+        haps[key] = dict(fasta=str(fa), paf=str(paf))
+    base = seq[anchor - 1]
+    call = dict(
+        sample="child",
+        chrom="chr1",
+        type="INS",
+        basis="REFERENCE",
+        pos0=anchor - 1,
+        length=3616,
+        ref=base,
+        alt=base + inserted,
+    )
+    return call, ref, bams, haps, 0.08, "family"
+
+
+@pytest.mark.parametrize("role", ["F", "M"])
+@pytest.mark.parametrize("direction", [-1, 1])
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "shifted",
+        "asymmetric",
+        "unrelated",
+        "reference",
+        "no_overlap",
+        "unrelated_short_child",
+    ],
+)
+def test_shifted_insertion(tmp_path, role, direction, mode):
+    result = review_insertion(insertion_job(tmp_path, role, direction, mode))
+    if mode in ("shifted", "asymmetric", "no_overlap"):
+        assert result["tier"] == "REVIEW_REQUIRED"
+    else:
+        assert result["tier"] == "HIGH_CONFIDENCE_CANDIDATE"
+    audit = result["parent_placement_check"][role]
+    if mode in ("shifted", "asymmetric"):
+        assert "SHIFTED_PARENT_SUPPORT" in result["audit_flags"]
+        assert audit["status"] == "MATCH"
+        assert audit["shifted_names"] == [f"{role}{i}" for i in range(6)]
+    elif mode == "no_overlap":
+        assert "PLACEMENT_CHECK_INCONCLUSIVE" in result["audit_flags"]
+        assert audit["status"] == "INCONCLUSIVE"
+        assert not audit["shifted_names"]
+        assert audit["unresolved_names"] == [f"{role}{i}" for i in range(6)]
+    else:
+        assert audit["status"] == "NEGATIVE"
