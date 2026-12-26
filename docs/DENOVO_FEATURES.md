@@ -202,3 +202,117 @@ interpreting high-confidence calls.
 
 Run `python -m pytest tests/test_trio_parent_genotypes.py -q` to compare
 the indexed +60 bp example against its complete homozygous control.
+
+## F04 | Reference-relative deletion and insertion review
+
+Use these Python functions on C3 records that have already passed read-local
+filtering. Supply one family at a time. They return dictionaries and open
+indexed inputs for reading. They do not generate caller records or run the
+end-to-end pipeline.
+
+### Inputs and API
+
+Each record has a child `sample`, `chrom`, zero-based VCF anchor `pos0`,
+`type`, positive absolute `length`, `basis="REFERENCE"`, `event_id` and
+`record_ids`. Use `compatible_local_event_ids` for links from the F03 sweep.
+Pass the original `ref` and `alt` strings. A symbolic `<DEL>` may use a
+single anchor or N. A concrete DEL retains the left anchor. A concrete
+INS extends REF with the inserted sequence. Symbolic INS cannot pass.
+
+```python
+from minisv.trio_c3_only import group_calls, review_deletion
+from minisv.trio_insertion import review_insertion
+
+bams = {"C": "child.bam", "F": "father.bam", "M": "mother.bam"}
+haps = {k: {"fasta": f"{k}.fa", "paf": f"{k}.paf"}
+        for k in ("F0", "F1", "M0", "M1")}
+
+def review_records(records, minimum=50):
+    records = list(records)
+    for group in group_calls(records, minimum=minimum).values():
+        yield review_deletion((group, "ref.fa", bams, 0.08, "family"))
+    for row in records:
+        if (row["type"] == "INS" and row["basis"] == "REFERENCE"
+                and row["length"] >= minimum):
+            yield review_insertion((row, "ref.fa", bams, haps, 0.08, "family"))
+```
+
+The dispatch cutoff is inclusive. Use 50 bp for SVs or 30 bp to include
+30–49 bp indels. The low-level review functions accept events from 30 bp.
+Supply three distinct indexed BAMs, an indexed reference FASTA and, for
+insertions, four indexed parental haplotype FASTAs with assembly-to-reference
+PAFs containing minimap2 `cs:Z:` tags. Verify parental roles and assembly
+provenance externally. BAM sample tags, when present, must identify distinct
+samples and agree with the child ID. A missing index is an input error.
+
+### Evidence and limitations
+
+* DEL grouping combines only the same child, chromosome and exact deleted
+  reference interval. Each allele must pass the FASTA check before scoring.
+  Nearby intervals (both breakpoints within 20 bp and length ratio at least
+  0.8) produce separate jobs. Pass each group returned by `group_calls`
+  intact to `review_deletion`. To separate competing deletions, at least
+  three child reads across both strands must favor the proposed template
+  by ten edits over every neighbor in the same reference window. Otherwise
+  retain both representations for review with `POSSIBLE_C3_DUPLICATE`.
+  An F03 association sets `POSSIBLE_LOCAL_DUPLICATE` on the linked interval
+  and preserves its IDs. A shared read or a similar length cannot establish
+  identity between reference-relative and parent-relative calls.
+* DEL parental review reports spanning and informative depth separately.
+  The primary comparison uses 200 bp on each side. A second comparison
+  projects each full-window parental read with 50 bp per side to
+  isolate the junction from nearby variation. It uses the same error limit
+  and can only block confidence. See `breakpoint_target_names` for additional
+  matches. Each parent needs ten informative molecules and at least three
+  reference-specific reads. Unresolved reads cannot fill the depth minimum.
+  Even one unresolved read favoring the deletion by ten edits triggers
+  review. A parental target match takes precedence as conflicting evidence.
+* For DEL, count reference-specific molecules with integer HP 1 or 2 and a
+  nonnegative integer PS separately by parent and phase set. A block with
+  at least three such molecules is usable for this check. If usable blocks
+  exist, at least one must cover both homologs. Otherwise the event carries
+  `PARENT_HAPLOTYPE_COVERAGE_UNRESOLVED` and requires review. Never pool
+  HP numbers across blocks. Unphased reads still undergo the read-based
+  checks. Neither depth nor the presence of tags proves a parental genotype.
+* INS requires one unambiguous spanning projection per parental haplotype.
+  Reusing a single source contig cannot establish two paths. Identical
+  sequences from distinct paths count once per parent. Require three
+  discriminating reads per distinct sequence with a five-edit advantage
+  over the other haplotype when distinct. Try 200, 500, 1000, 2000, 3000,
+  4000 and 5000 bp per side in order for parental readability. Stop at the
+  first window with at least ten spanning reads per parent and sufficient
+  support for every distinct path in that same window. Do not pool reads
+  across windows. The primary target test uses 200 bp per side.
+  Linked insertions carry `POSSIBLE_LOCAL_DUPLICATE` for reconciliation.
+* For INS and DEL, fetch an independent junction window with 50 bp on
+  each side. Only molecules absent from the full window can add a short
+  match. A match sets `SHORT_JUNCTION_PARENT_SUPPORT` without adding depth
+  or phase support. A full-window target retains the original conflict rule.
+* A different CIGAR placement of the same gap type, between half and twice
+  the candidate length, proposes a comparison, not a match. Project child
+  and parent reads over both placements with up to 50 extra bases per side,
+  trimming the two sides independently. Both child and parent must favor
+  ALT over REF by ten edits. The parent must also favor the child sequence
+  over REF by ten edits, within the error limit. This prevents a different
+  shared variant from explaining the match. `SHIFTED_PARENT_SUPPORT` blocks
+  high confidence. A plausible shift without a conclusive comparison sets
+  `PLACEMENT_CHECK_INCONCLUSIVE`. Neither can establish parental reference
+  depth for DEL. This check does not resolve arbitrary split alignments.
+* `parent_placement_check` reports each parent separately: `SKIPPED` on
+  early exit, `INCONCLUSIVE` for insufficient evidence, `MATCH` for support,
+  or `NEGATIVE` for no match among the tested molecules. After testing,
+  inspect `full_names`, `short_names`, `shifted_names` and `unresolved_names`.
+  No match is not proof of parental absence. Readability fallback must
+  preserve all placement flags; it cannot resolve a skipped check.
+* Both paths require concrete reference flanks, MAPQ 20–254, at least three
+  distinct child molecules across both strands with a ten-edit advantage,
+  and ten spanning molecules per parent. A parental target match within the
+  error limit, including a tie, blocks high confidence. The error fraction
+  uses edits divided by projected read length. Candidate confidence applies
+  only to human autosomes. A candidate still needs biological validation.
+
+Run the indexed synthetic regressions from the repository root with
+
+```bash
+python -m pytest tests/test_trio_c3_only.py tests/test_trio_insertion.py -q
+```
