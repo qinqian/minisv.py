@@ -278,8 +278,11 @@ samples and agree with the child ID. A missing index is an input error.
   Reusing a single source contig cannot establish two paths. Identical
   sequences from distinct paths count once per parent. Require three
   discriminating reads per distinct sequence with a five-edit advantage
-  over the other haplotype when distinct. Readability can use 200, 500,
-  1000, 2000 or 5000 bp flanks. The primary target test uses 200 bp per side.
+  over the other haplotype when distinct. Try 200, 500, 1000, 2000, 3000,
+  4000 and 5000 bp per side in order for parental readability. Stop at the
+  first window with at least ten spanning reads per parent and sufficient
+  support for every distinct path in that same window. Do not pool reads
+  across windows. The primary target test uses 200 bp per side.
   Linked insertions carry `POSSIBLE_LOCAL_DUPLICATE` for reconciliation.
 * For INS and DEL, fetch an independent junction window with 50 bp on
   each side. Only molecules absent from the full window can add a short

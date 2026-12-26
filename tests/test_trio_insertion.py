@@ -373,3 +373,95 @@ def test_shifted_insertion(tmp_path, role, direction, mode):
         assert audit["unresolved_names"] == [f"{role}{i}" for i in range(6)]
     else:
         assert audit["status"] == "NEGATIVE"
+
+
+def wide_readability_job(tmp_path, role, flank, mode):
+    """The paths first become distinguishable beyond the preceding window."""
+    from tests.test_trio_c3_only import indexed_trio
+
+    anchor = 5100
+    n = 2 * anchor
+    ref = "".join(random.Random(122).choices("ACGT", k=n))
+    insert = "GATCA" * 12
+    # One local SNP prevents collapsing distinct paths at the first window.
+    offsets = [100] + [flank - 500 + 30 * i for i in range(4)]
+    if mode == "four_edits":
+        offsets.pop()
+    sites = sorted(anchor + (x if role == "F" else -x) for x in offsets)
+    hap, cs, start = list(ref), [], 0
+    for site in sites:
+        hap[site] = "C" if ref[site] == "A" else "A"
+        cs.append(f":{site-start}*{ref[site].lower()}{hap[site].lower()}")
+        start = site + 1
+    cs.append(f":{n-start}")
+    hap = "".join(hap)
+    haps = {}
+    for key in ("F0", "F1", "M0", "M1"):
+        changed = key == role + "1"
+        seq = hap if changed else ref
+        matches = n - len(sites) if changed else n
+        tag = "".join(cs) if changed else f":{n}"
+        fa = tmp_path / f"{key}.fa"
+        fa.write_text(f">ctg\n{seq}\n")
+        pysam.faidx(str(fa))
+        paf = tmp_path / f"{key}.paf"
+        paf.write_text(
+            f"ctg\t{n}\t0\t{n}\t+\tchr1\t{n}\t0\t{n}\t{matches}\t{n}\t60\tcs:Z:{tag}\n"
+        )
+        haps[key] = dict(fasta=str(fa), paf=str(paf))
+
+    reads = {s: [] for s in "CFM"}
+    for sample in reads:
+        for i in range(12):
+            width = 250 if sample == "C" else flank
+            if sample == role and i >= (9 if mode == "low_depth" else 10):
+                width = 2000
+            copies = 2 if mode == "two_reads" else 3
+            seq = hap if sample == role and i < copies else ref
+            carrier = (sample == "C" and i < 6) or (
+                mode == "inherited" and sample == role and i == 8
+            )
+            middle = insert if carrier else ""
+            cigar = f"{width}M60I{width}M" if carrier else f"{2*width}M"
+            left = anchor - width
+            bases = seq[left:anchor] + middle + seq[anchor : anchor + width]
+            reads[sample].append((f"{sample}{i}", left, cigar, bases))
+    base = ref[anchor - 1]
+    call = dict(
+        sample="child",
+        chrom="chr1",
+        type="INS",
+        basis="REFERENCE",
+        pos0=anchor - 1,
+        length=len(insert),
+        ref=base,
+        alt=base + insert,
+    )
+    return call, *indexed_trio(tmp_path, ref, reads), haps, 0.08, "family"
+
+
+@pytest.mark.parametrize("role", ["F", "M"])
+@pytest.mark.parametrize("flank", [3000, 4000, 5000])
+def test_first_readable_parent_window(tmp_path, role, flank):
+    result = review_insertion(wide_readability_job(tmp_path, role, flank, "pass"))
+    assert result["tier"] == "HIGH_CONFIDENCE_CANDIDATE"
+    assert result["parent_readability_flank"] == flank
+    attempts = result["parent_readability_attempts"]
+    assert attempts[-1]["depth"][role] == 10
+    assert attempts[-2]["flank"] == flank - 1000
+    assert [x["discriminating_reads"] for x in attempts[-1]["coverage"][role]] == [7, 3]
+    assert len(result["child_sequence"]) == 460
+    assert result["flank_recheck"]["C"]["specific"] == 6
+
+
+@pytest.mark.parametrize("flank", [3000, 4000])
+@pytest.mark.parametrize("mode", ["low_depth", "two_reads", "four_edits", "inherited"])
+def test_intermediate_windows_preserve_gates(tmp_path, flank, mode):
+    result = review_insertion(wide_readability_job(tmp_path, "M", flank, mode))
+    assert result["tier"] == "INSUFFICIENT_OR_CONFLICTING_EVIDENCE"
+    if mode == "inherited":
+        assert result["parent_readability_flank"] == flank
+        assert "PARENT_TARGET_AFTER_FLANK_RECHECK" in result["audit_flags"]
+    else:
+        assert "PARENT_ALLELE_COVERAGE_UNRESOLVED" in result["audit_flags"]
+        assert result["parent_readability_attempts"][-1]["flank"] == 5000

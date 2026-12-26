@@ -298,7 +298,8 @@ def review_insertion(job):
     with indexed_fasta(reference) as fasta:
         check_parent_placements(result, bams, fasta, rate, raw, backgrounds)
     attempts = []
-    for flank in (200, 500, 1000, 2000, 5000):
+    # Intermediate windows can resolve haplotypes before spanning depth drops.
+    for flank in (200, 500, 1000, 2000, 3000, 4000, 5000):
         pl, pr = anchor - flank, anchor + flank
         if pl < 0 or pr > reference_length:
             break
