@@ -21,10 +21,15 @@ from .trio_repeat_alleles import (
     joint,
     molecule_id,
     require,
+    shifts,
 )
 
 DUPLICATE = "POSSIBLE_LOCAL_DUPLICATE"
 SHIFTED = "SHIFTED_PARENT_SUPPORT"
+
+
+class _MembershipMismatch(Hold):
+    """Only a missing subset of F03 child molecules merits an edge check."""
 
 
 def _local_model(e, events, haplotypes, ins, names):
@@ -92,6 +97,8 @@ def _local_model(e, events, haplotypes, ins, names):
         ),
         "invalid_local_names",
     )
+    if len(names) >= 3 and names < set(novel["C"]):
+        raise _MembershipMismatch("different_molecules")
     require(set(novel["C"]) == names and len(names) >= 3, "different_molecules")
     require(
         bool(novel["F"] or novel["M"]) == (evidence["status"] == "REVIEW"),
@@ -104,21 +111,56 @@ def _local_model(e, events, haplotypes, ins, names):
             and (evidence.get("target_support") or {}).get(role) == len(novel[role]),
             "unexplained_local_parent_support",
         )
-    paths, _ = assembly_paths(haplotypes, e["chrom"], left, right, a)
+    paths, origins = assembly_paths(haplotypes, e["chrom"], left, right, a)
     require(
         paths
+        and origins == e["assembly_projection"]
         and all(len(s) == right - left and at == a - left for s, at in paths.values()),
         "local_paths_unresolved",
     )
     model = Competition([s for s, _ in paths.values()], a - left, ins)
-    require(f.get("child_sequence") in model.alt, "different_allele")
+    matches = sorted(
+        k
+        for k, (s, at) in paths.items()
+        if s[:at] + ins + s[at:] == f.get("child_sequence")
+    )
+    require(matches, "different_allele")
     require(
         model.hi - model.lo >= len(ins)
         and model.lo >= model.b - FLANK
         and model.hi <= model.b + FLANK,
         "repeat_boundary_unresolved",
     )
-    return f, model
+    return f, model, paths, matches
+
+
+def _common_background(e, f, paths, matches, child, report):
+    """Compare actual bases on the shared expanded interval, not just path IDs."""
+    a, d = e["start"], e["delta"]
+    window = a - FLANK
+    left, right = max(window, f["start"]), min(a + FLANK, f["end"])
+    local = slice(left - f["start"], right - f["start"])
+    wide = slice(left - window, right - window)
+    consensus = child["consensus"]["sequence"]
+    shared = f["child_sequence"][local.start : local.stop + d]
+    observed = consensus[wide.start : wide.stop + d]
+    common = sorted(set(matches).intersection(child["matched_backgrounds"]))
+    report.update(
+        local_backgrounds=matches,
+        consensus_backgrounds=sorted(child["matched_backgrounds"]),
+        common_backgrounds=[],
+        shared_bases=len(shared),
+    )
+    require(
+        child.get("projected_offsets") == {k: FLANK for k in paths}
+        and all(s[local] == e["parent_paths"][k][wide] for k, (s, _) in paths.items()),
+        "background_projection_unresolved",
+    )
+    require(
+        common and shared == observed and not set(shared) - set("ACGT"),
+        "no_common_background",
+    )
+    report["common_backgrounds"] = common
 
 
 def _inserted(read, left, right):
@@ -230,7 +272,7 @@ def _group(g, reads, negative, refs, alts):
     )
 
 
-def _audit(e, bams, haplotypes, events, links, report):
+def _audit(e, bams, haplotypes, events, links, report, *, canonical_names=None):
     flags = set(e["audit_flags"])
     require(not flags - {COVERAGE, DUPLICATE, SHIFTED}, "strict_veto")
     phase = e.get("marker_assisted_review", {})
@@ -250,11 +292,17 @@ def _audit(e, bams, haplotypes, events, links, report):
     require(all(len(s) == 2 * FLANK for s in refs), "unequal_paths")
     alts = [r[:FLANK] + ins + r[FLANK:] for r in refs]
     names = set(phase["child_consensus"]["names"])
-    f, model = _local_model(e, events, haplotypes, ins, names)
+    membership = names if canonical_names is None else canonical_names
+    f, model, paths, matches = _local_model(e, events, haplotypes, ins, membership)
     require(links == [f["event_id"]], "ambiguous_links")
     report.update(
-        local_event=f["event_id"], shared=len(names), groups={}, tract=[], unresolved={}
+        local_event=f["event_id"],
+        shared=len(membership),
+        groups={},
+        tract=[],
+        unresolved={},
     )
+    _common_background(e, f, paths, matches, phase["child_consensus"], report)
     seen = set()
     for role in "CFM":
         reads = unique_reads(
@@ -322,6 +370,57 @@ def _audit(e, bams, haplotypes, events, links, report):
         ]
 
 
+def _audit_shift(job, original, events, links, report):
+    """Resolve window-edge membership at one fixed placement; require both audits."""
+    call, _, bams, haplotypes, rate, _ = job
+    ref, alt = original["reference_allele"], original["child_sequence"]
+    offsets = shifts(ref, alt)
+    require(
+        offsets.start > 0 and offsets.stop <= len(ref), "repeat_boundary_unresolved"
+    )
+    i = offsets.start
+    require(i < FLANK, "different_molecules")
+    anchor = original["start"] - FLANK + i
+    unit = alt[i : i + original["delta"]]
+    normalized = dict(call, pos0=anchor - 1, ref=ref[i - 1], alt=ref[i - 1] + unit)
+    report["normalized_start"] = anchor
+    current = review_insertion((normalized, *job[1:]))
+    require(
+        current.get("assembly_projection") == original.get("assembly_projection")
+        and current["parent_placement_check"] == original["parent_placement_check"],
+        "normalization_changed_evidence",
+    )
+    # A reference-equivalent rotation need not be equivalent on an assembly.
+    for path in original["parent_paths"].values():
+        require(
+            path[:i] + unit + path[i:]
+            == path[:FLANK] + alt[FLANK:-FLANK] + path[FLANK:],
+            "normalization_changed_background",
+        )
+    prior = original["marker_assisted_review"]["child_consensus"]
+    current = _with_phase_evidence(current, bams, haplotypes, rate)
+    child = current.get("marker_assisted_review", {}).get("child_consensus", {})
+    require(
+        child.get("passed") and set(prior["names"]) <= set(child["names"]),
+        "normalization_changed_support",
+    )
+    normalized_report = {}
+    _audit(current, bams, haplotypes, events, links, normalized_report)
+    canonical = set(child["names"])
+    _audit(original, bams, haplotypes, events, links, report, canonical_names=canonical)
+    common = sorted(
+        set(report["common_backgrounds"]) & set(normalized_report["common_backgrounds"])
+    )
+    require(common, "no_common_background")
+    report.update(
+        common_backgrounds=common,
+        original_shared=len(prior["names"]),
+        normalized_event_id=current["event_id"],
+        normalized_child_names=child["names"],
+        normalized_review=normalized_report,
+    )
+
+
 def review_f05(job, local_events=()):
     """Run F04, then resolve eligible short repeat insertions.
 
@@ -338,7 +437,7 @@ def review_f05(job, local_events=()):
     ):
         return e
     e = _with_phase_evidence(e, bams, haplotypes, rate)
-    report = dict(status="HELD", policy="REPEAT_AWARE_RESCUE_V1")
+    report = dict(status="HELD", policy="REPEAT_AWARE_RESCUE_V2")
     try:
         require(
             not call.get("audit_flags")
@@ -346,14 +445,12 @@ def review_f05(job, local_events=()):
             and call.get("family_id", e["family_id"]) == e["family_id"],
             "upstream_veto",
         )
-        _audit(
-            e,
-            bams,
-            haplotypes,
-            local_events,
-            call.get("compatible_local_event_ids") or [],
-            report,
-        )
+        events = list(local_events)
+        links = call.get("compatible_local_event_ids") or []
+        try:
+            _audit(e, bams, haplotypes, events, links, report)
+        except _MembershipMismatch:
+            _audit_shift(job, e, events, links, report)
     except Hold as exc:
         report["reason"] = str(exc)
         return dict(e, repeat_review=report)

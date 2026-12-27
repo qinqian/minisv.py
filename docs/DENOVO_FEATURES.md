@@ -351,9 +351,24 @@ parental absence.
   in one PS block and a directly linked distinct SNP (Q20 or better,
   at least three observations and 90% agreement per group). HP labels
   alone cannot establish coverage. Unphased samples retain the F04 tier.
-* Require one matching local allele on the same background, complete
-  parental genotypes, and identical child support sets. Retain parent
-  conflicts and both event IDs. Do not pool the read counts.
+* Require one matching local allele, complete parental genotypes and
+  identical child support sets. Keep the IDs of **all** matching expanded
+  parental paths, including ties. Compare the F03 child allele to the
+  child consensus over the intersection of the catalog and 200 bp flanks,
+  including the insertion. Require exact sequence identity, consistent
+  projection and at least one shared parental path. A reference-only
+  match does not establish a parental background. The V2 audit reports
+  `local_backgrounds`, `consensus_backgrounds`, `common_backgrounds`
+  and `shared_bases`. Path labels are not a parent-of-origin call.
+* If the original child support is a proper subset of F03 support, check
+  the leftmost sequence-equivalent reference boundary once. Rotate the
+  inserted bases with the shift. Reject an open shift range, a change
+  on any parental path, lost molecules or a change in parental placement
+  evidence. The canonical set must equal F03 support. Both windows must
+  independently pass consensus, child votes and all parental checks
+  on a common background. Keep the input event, placement evidence,
+  original count and normalized audit. Never union molecules or choose
+  the placement with the most votes.
 * Compare each read with unexpanded and expanded paths between unique
   41 and 61 bp anchors outside all equivalent placements. Require agreement
   across both anchor sizes and a 200 bp flank comparison for
@@ -377,5 +392,10 @@ does not perform regional assembly, discover new variants or reassign reads
 between chromosomes.
 
 ```bash
-python -m pytest tests/test_trio_phase_review.py tests/test_trio_repeat_review.py -q
+python -m pytest tests/test_trio_phase_review.py tests/test_trio_repeat_review.py tests/test_trio_f05_background.py -q
 ```
+
+For the opt-in 30 bp replay, 93-record input manifest, indexed simulation
+generator and HG002 development panel, see the
+[F05 reproduction notes](../examples/f05/README.md). Report 30–49 bp
+indels separately from SVs of at least 50 bp.

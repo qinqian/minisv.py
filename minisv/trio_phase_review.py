@@ -392,6 +392,9 @@ def _with_phase_evidence(event, bams, haplotypes, rate=0.08):
             flags.append("PHASE_PARENT_EVIDENCE_CONFLICT")
             break
     audit["child_consensus"] = _child_review(event, bams["C"], models)
+    audit["child_consensus"]["projected_offsets"] = {
+        k: at for k, (_, at) in paths.items()
+    }
     if not audit["child_consensus"]["passed"]:
         flags.append("PHASE_CHILD_CONSENSUS_UNRESOLVED")
     result["marker_assisted_review"] = audit
