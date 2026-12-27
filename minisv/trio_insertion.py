@@ -15,6 +15,21 @@ from .trio_parent_placement import (
     check_parent_placements,
     pending_checks,
 )
+from .trio_vcf import bam_input_paths
+
+
+def phase_inputs(bams, rate):
+    """Bind the placement audit to the trio BAMs, indexes and error limit."""
+    files = {}
+    for role in "CFM":
+        files[role] = []
+        for path in bam_input_paths(bams[role]):
+            if path.is_file():
+                stat = path.stat()
+                files[role].append(
+                    [str(path.resolve()), stat.st_size, stat.st_mtime_ns]
+                )
+    return dict(files=files, rate=rate)
 
 
 def reverse_complement(sequence):
@@ -334,6 +349,7 @@ def review_insertion(job):
     result["parent_readability_attempts"] = attempts
     if "parent_allele_coverage" not in result:
         flags.append("PARENT_ALLELE_COVERAGE_UNRESOLVED")
+        result["phase_inputs"] = phase_inputs(bams, rate)
     if support["C"]["specific"] < 3:
         flags.append("CHILD_SUPPORT_NOT_REPRODUCED_WITH_FLANKS")
     if len(support["C"]["strands"]) < 2:

@@ -316,3 +316,66 @@ Run the indexed synthetic regressions from the repository root with
 ```bash
 python -m pytest tests/test_trio_c3_only.py tests/test_trio_insertion.py -q
 ```
+
+## F05 | Repeat-aware parental readability review
+
+Use the combined entry point with an F04 insertion job and all F03 discovery
+records for the family on that chromosome, including siblings. This runs
+F04 on the indexed inputs. Only linked repeat candidates in scope receive
+phase analysis. Phase markers alone cannot change a tier.
+
+```python
+from minisv.trio_repeat_review import review_f05
+
+job = (row, "ref.fa", bams, haps, 0.08, "family")
+result = review_f05(job, local_events)
+review = result.get("repeat_review")
+```
+
+Use the original F03/F04 links in `row["compatible_local_event_ids"]`.
+The rescue route covers 30–49 bp autosomal reference-relative
+insertions with both the local duplicate and unresolved coverage flags,
+at error rate 0.08. A successful review sets `tier` to
+`HIGH_CONFIDENCE_CANDIDATE` and `evidence_route` to `REPEAT_AWARE_RESCUE`.
+The result retains `original_strict_tier`, `original_strict_flags` and
+the F04 placement evidence. Resolved flags no longer appear in the active
+`audit_flags` list. The `repeat_review` record includes the decision,
+reason, linked event, supporting molecules and unresolved parental reads.
+Count the matched local and reference representations once. A held review
+keeps the F04 tier and flags. Missing review evidence cannot establish
+parental absence.
+
+* Check the BAMs, indexes, error limit and four projected assembly paths
+  against the current F04 inputs. Use unique primary alignments with MAPQ
+  20–254. Each parent needs at least ten spanning molecules, two HP groups
+  in one PS block and a directly linked distinct SNP (Q20 or better,
+  at least three observations and 90% agreement per group). HP labels
+  alone cannot establish coverage. Unphased samples retain the F04 tier.
+* Require one matching local allele on the same background, complete
+  parental genotypes, and identical child support sets. Retain parent
+  conflicts and both event IDs. Do not pool the read counts.
+* Compare each read with unexpanded and expanded paths between unique
+  41 and 61 bp anchors outside all equivalent placements. Require agreement
+  across both anchor sizes and a 200 bp flank comparison for
+  supporting votes. Check parental 50 bp junctions independently.
+* Require at least five marker-linked unexpanded votes per parental HP,
+  at least two per strand and at least 80% of the linked group. Retain
+  unresolved names. For matching strand consensus sequences, test all
+  combinations of observed ambiguous columns (at most six columns and
+  256 combinations). The original per-column threshold is unchanged.
+* When testing neighboring differences, use the same outer flanks in both
+  paths and retain the original expanded path as a competitor.
+  A shifted match needs a complete interval covering the proposed placements
+  and evidence for the unexpanded allele on the same molecule. Full and
+  short junction matches remain blocking. Unresolved molecules do not count
+  as reference votes. Exactly offsetting changes may produce the same
+  observed sequence as an unexpanded allele.
+
+The local anchoring and paired-template comparison ideas are shared with
+merosSV v0.3.0. This module reviews previously identified candidates; it
+does not perform regional assembly, discover new variants or reassign reads
+between chromosomes.
+
+```bash
+python -m pytest tests/test_trio_phase_review.py tests/test_trio_repeat_review.py -q
+```

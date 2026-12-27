@@ -6,9 +6,18 @@ import pytest
 from minisv.trio_insertion import project_target, review_insertion
 
 
-def fixture(tmp_path, parent_target=False, father_snp=False, neighbor=False, length=34):
+def fixture(
+    tmp_path,
+    parent_target=False,
+    father_snp=False,
+    neighbor=False,
+    length=34,
+    repeat=False,
+):
     seq = "".join(random.Random(4).choices("ACGT", k=1000))
     ins = ("ACGTTGCA" * 7)[:length]
+    if repeat:
+        seq = seq[:401] + ins * 2 + seq[401 + 2 * length :]
     ref = tmp_path / "ref.fa"
     ref.write_text(">chr1\n" + seq + "\n")
     pysam.faidx(str(ref))
