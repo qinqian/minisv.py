@@ -3,6 +3,9 @@
 Only a completed repeat review may resolve specific F04 flags. Preserve
 the strict decision and all molecule-level evidence for audit.
 """
+import pysam
+
+from .trio_c3_only import indexed_fasta
 from .trio_insertion import assembly_paths, review_insertion
 from .trio_parent_placement import (
     FLANK,
@@ -10,6 +13,7 @@ from .trio_parent_placement import (
     _placements,
     _sequence,
     unique_reads,
+    unique_spanning,
 )
 from .trio_phase_review import COVERAGE, _with_phase_evidence
 from .trio_repeat_alleles import (
@@ -30,6 +34,69 @@ SHIFTED = "SHIFTED_PARENT_SUPPORT"
 
 class _MembershipMismatch(Hold):
     """Only a missing subset of F03 child molecules merits an edge check."""
+
+
+def _integer(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _check_local_counts(record, names, *, exported):
+    """Check the F03 counts when present, including full discovery exports."""
+    reason = "inconsistent_local_counts"
+    counts = record.get("target_support")
+    require(isinstance(counts, dict), reason)
+    full = exported or "depth" in record or "novel_support" in record
+    for role in "CFM":
+        n = len(names[role])
+        if role == "C" and not full and role not in counts:
+            continue
+        target = counts.get(role)
+        require(_integer(target) and target >= n, reason)
+        if role != "C":
+            require(target == n, "unexplained_local_parent_support")
+        if full:
+            depth = record.get("depth")
+            novel = record.get("novel_support")
+            require(
+                isinstance(depth, dict)
+                and isinstance(novel, dict)
+                and _integer(depth.get(role))
+                and depth[role] >= max(target, 3 if role == "C" else 10)
+                and _integer(novel.get(role))
+                and novel[role] == n,
+                reason,
+            )
+
+
+def _check_c3_link(call, local, names):
+    """Recheck the F03 link at this rate if caller records were provided."""
+    if (
+        not {"records", "overlapping_local_loci"} & call.keys()
+        and call.get("kind") != "C3_REPRESENTATION"
+    ):
+        return
+    reason = "inconsistent_c3_link"
+    records = call.get("records")
+    loci = call.get("overlapping_local_loci")
+    require(
+        isinstance(loci, list)
+        and isinstance(local.get("trid"), str)
+        and local["trid"]
+        and local.get("trid") in loci
+        and isinstance(records, list)
+        and records,
+        reason,
+    )
+    observed = set()
+    for row in records:
+        require(
+            isinstance(row, dict)
+            and isinstance(row.get("names"), list)
+            and all(isinstance(n, str) and n for n in row["names"]),
+            reason,
+        )
+        observed.update(row["names"])
+    require(len(set(names) & observed) >= 2, reason)
 
 
 def _local_model(e, events, haplotypes, ins, names):
@@ -72,16 +139,14 @@ def _local_model(e, events, haplotypes, ins, names):
         f.get("basis") == "PARENT_ALLELE" and f.get("event_id"),
         "missing_local_identity",
     )
-    evidence = (f.get("evidence") or {}).get("0.08") or {}
+    minimum = f.get("minimum_variant_length", 30)
+    require(
+        _integer(minimum) and 30 <= minimum <= len(ins), "inconsistent_local_minimum"
+    )
+    require(isinstance(f.get("evidence"), dict), "invalid_local_evidence")
+    evidence = f["evidence"].get("0.08")
+    require(isinstance(evidence, dict), "invalid_local_evidence")
     require(evidence.get("incomplete_parents") == [], "incomplete_parent_genotype")
-    if "local_recheck" in f:
-        check = f["local_recheck"] or {}
-        require(
-            check.get("incomplete_parents") == []
-            and check.get("status") == "RULE_PASS"
-            and check.get("reasons") == [],
-            "local_recheck_veto",
-        )
     require(
         (evidence.get("status"), evidence.get("reasons"))
         in (("RULE_PASS", []), ("REVIEW", ["PARENT_TARGET_SUPPORT"])),
@@ -89,7 +154,8 @@ def _local_model(e, events, haplotypes, ins, names):
     )
     novel = evidence.get("novel_read_names") or {}
     require(
-        all(
+        isinstance(novel, dict)
+        and all(
             isinstance(novel.get(k), list)
             and all(isinstance(n, str) and n for n in novel[k])
             and len(set(novel[k])) == len(novel[k])
@@ -97,6 +163,20 @@ def _local_model(e, events, haplotypes, ins, names):
         ),
         "invalid_local_names",
     )
+    _check_local_counts(evidence, novel, exported="child_model" in f or "branches" in f)
+    if "local_recheck" in f:
+        check = f["local_recheck"]
+        require(
+            isinstance(check, dict)
+            and check.get("incomplete_parents") == []
+            and check.get("status") == "RULE_PASS"
+            and check.get("reasons") == []
+            and check.get("novel_read_names") == novel
+            and not novel["F"]
+            and not novel["M"],
+            "local_recheck_veto",
+        )
+        _check_local_counts(check, novel, exported=True)
     if len(names) >= 3 and names < set(novel["C"]):
         raise _MembershipMismatch("different_molecules")
     require(set(novel["C"]) == names and len(names) >= 3, "different_molecules")
@@ -107,8 +187,7 @@ def _local_model(e, events, haplotypes, ins, names):
     for role in "FM":
         shifts = e["parent_placement_check"][role]["shifted_names"]
         require(
-            set(novel[role]) <= set(shifts)
-            and (evidence.get("target_support") or {}).get(role) == len(novel[role]),
+            set(novel[role]) <= set(shifts),
             "unexplained_local_parent_support",
         )
     paths, origins = assembly_paths(haplotypes, e["chrom"], left, right, a)
@@ -370,6 +449,107 @@ def _audit(e, bams, haplotypes, events, links, report, *, canonical_names=None):
         ]
 
 
+def _junction_paths(e, reference, haplotypes):
+    """Project the union of all equivalent windows once, preserving each background."""
+    a, chrom = e["start"], e["chrom"]
+    ins = e["child_sequence"][FLANK:-FLANK]
+    original = dict(e["parent_paths"], REF=e["reference_allele"])
+    ranges = {}
+    for key, seq in original.items():
+        require(len(seq) == 2 * FLANK, "unequal_paths")
+        offsets = shifts(seq, seq[:FLANK] + ins + seq[FLANK:])
+        require(
+            offsets.start > 0 and offsets.stop <= len(seq), "repeat_boundary_unresolved"
+        )
+        ranges[key] = range(a - FLANK + offsets.start, a - FLANK + offsets.stop)
+    left = min(r.start for r in ranges.values()) - FLANK
+    right = max(r.stop for r in ranges.values()) - 1 + FLANK
+    reason = "junction_projection_unresolved"
+    with indexed_fasta(reference) as fa:
+        length = fa.get_reference_length(chrom)
+        require(0 <= left < right <= length, reason)
+        ref = fa.fetch(chrom, left, right).upper()
+        require(not set(ref) - set("ACGT"), reason)
+    paths, origins = assembly_paths(
+        haplotypes, chrom, left, right, a, reference_length=length
+    )
+    require(paths and origins == e["assembly_projection"], reason)
+    expanded = {}
+    for key, (seq, at) in dict(paths, REF=(ref, a - left)).items():
+        require(
+            len(seq) == right - left
+            and at == a - left
+            and seq[at - FLANK : at + FLANK] == original[key],
+            reason,
+        )
+        expanded[key] = (seq, seq[:at] + ins + seq[at:])
+    return left, right, ranges, expanded
+
+
+def _parent_junctions(e, reference, bams, haplotypes, rate, report):
+    """Veto only: a match at any equivalent boundary cannot contribute depth."""
+    left, right, ranges, paths = _junction_paths(e, reference, haplotypes)
+    matches = []
+    uncertain = {}
+    for role in "FM":
+        with pysam.AlignmentFile(bams[role], "rb", require_index=True) as src:
+            records = list(src.fetch(e["chrom"], left, right))
+        for pos in range(left + FLANK, right - FLANK + 1):
+            for h in (FLANK, JUNCTION_FLANK):
+                lo, hi = pos - h - left, pos + h - left
+                # Slice the expanded sequence, so non-unit shifts rotate the insert.
+                alts = {
+                    alt[lo : hi + e["delta"]]
+                    for k, (_, alt) in paths.items()
+                    if pos in ranges[k]
+                }
+                refs = {
+                    ref[lo:hi]
+                    for k, (ref, _) in paths.items()
+                    if k != "REF" or h == JUNCTION_FLANK
+                }
+                issues = {}
+                reads = unique_spanning(records, pos - h, pos + h, unresolved=issues)
+                for name, t in reads.items():
+                    seq = _sequence(t, pos - h, pos + h)
+                    if not seq:
+                        issues[name] = "unreadable_sequence"
+                        continue
+                    limit = rate * len(seq)
+                    dr = min(dist(seq, ref) for ref in refs)
+                    # The length difference alone can prove sufficient REF separation.
+                    if abs(len(seq) - (2 * h + e["delta"])) >= dr + 10:
+                        continue
+                    da = min(dist(seq, alt) for alt in alts)
+                    if da <= limit and da <= dr:
+                        matches.append(
+                            dict(
+                                role=role,
+                                name=name,
+                                start=pos,
+                                flank=h,
+                                alt_distance=da,
+                            )
+                        )
+                    elif da - dr < 10:
+                        # The same separation required for an unexpanded vote at input.
+                        # A noisy or ambiguous junction is not a sequence match.
+                        issues[name] = "insufficient_ref_margin"
+                for name, reason in issues.items():
+                    uncertain.setdefault(
+                        (role, name, reason),
+                        dict(role=role, name=name, start=pos, flank=h, reason=reason),
+                    )
+    report.update(
+        parent_junction_matches=matches,
+        parent_junction_unresolved=list(uncertain.values()),
+        junction_start=left + FLANK,
+        junction_end=right - FLANK + 1,
+    )
+    require(not matches, "parent_junction_match")
+    require(not uncertain, "parent_junction_unresolved")
+
+
 def _audit_shift(job, original, events, links, report):
     """Resolve window-edge membership at one fixed placement; require both audits."""
     call, _, bams, haplotypes, rate, _ = job
@@ -437,7 +617,7 @@ def review_f05(job, local_events=()):
     ):
         return e
     e = _with_phase_evidence(e, bams, haplotypes, rate)
-    report = dict(status="HELD", policy="REPEAT_AWARE_RESCUE_V2")
+    report = dict(status="HELD", policy="REPEAT_AWARE_RESCUE_V3")
     try:
         require(
             not call.get("audit_flags")
@@ -445,12 +625,20 @@ def review_f05(job, local_events=()):
             and call.get("family_id", e["family_id"]) == e["family_id"],
             "upstream_veto",
         )
+        _parent_junctions(e, job[1], bams, haplotypes, rate, report)
         events = list(local_events)
+        require(
+            all(isinstance(item, dict) for item in events), "invalid_local_evidence"
+        )
         links = call.get("compatible_local_event_ids") or []
         try:
             _audit(e, bams, haplotypes, events, links, report)
         except _MembershipMismatch:
             _audit_shift(job, e, events, links, report)
+        linked = [f for f in events if f.get("event_id") == report["local_event"]]
+        require(len(linked) == 1, "ambiguous_links")
+        f = linked[0]
+        _check_c3_link(call, f, f["evidence"]["0.08"]["novel_read_names"]["C"])
     except Hold as exc:
         report["reason"] = str(exc)
         return dict(e, repeat_review=report)

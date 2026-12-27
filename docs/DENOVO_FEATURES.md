@@ -357,9 +357,16 @@ parental absence.
   child consensus over the intersection of the catalog and 200 bp flanks,
   including the insertion. Require exact sequence identity, consistent
   projection and at least one shared parental path. A reference-only
-  match does not establish a parental background. The V2 audit reports
+  match does not establish a parental background. The audit reports
   `local_backgrounds`, `consensus_backgrounds`, `common_backgrounds`
   and `shared_bases`. Path labels are not a parent-of-origin call.
+  Validate the 8% F03 discovery counts against the molecule lists,
+  including at least ten spanning reads per parent. Check any local
+  re-review and the recorded minimum length for consistency. When
+  caller records are supplied, verify the catalog link and at least
+  two distinct shared child names at this rate. A stale link cannot
+  substitute for these checks. Minimal synthetic jobs supply the
+  local names and link directly, without full discovery metadata.
 * If the original child support is a proper subset of F03 support, check
   the leftmost sequence-equivalent reference boundary once. Rotate the
   inserted bases with the shift. Reject an open shift range, a change
@@ -369,6 +376,29 @@ parental absence.
   on a common background. Keep the input event, placement evidence,
   original count and normalized audit. Never union molecules or choose
   the placement with the most votes.
+* Before rescue, independently check **both parents** even if the child
+  support sets already agree. On the reference and each assembly path,
+  enumerate boundaries that preserve the entire expanded sequence. Use
+  each expanded path only at its valid boundaries. An open range or an
+  unresolved projection of the extended window blocks rescue.
+  At each boundary compare the actual parental sequence with expanded
+  and unexpanded templates using both 200 and 50 bp flanks independently.
+  A match requires edit distance to ALT at most 8% of read segment length
+  and no greater than the best unexpanded distance (parental paths for
+  full windows; parental paths and reference for short windows).
+  A CIGAR gap alone is insufficient. A read with 49 bp on one side at
+  input can still span both 50 bp flanks after an equivalent rotation.
+  In the V3 audit, `junction_start` and `junction_end` bound the tested
+  zero-based, half-open range of insertion boundaries. Each entry in
+  `parent_junction_matches` gives role, read name, boundary (`start`),
+  flank size and ALT distance. Multiple witnesses from one read never
+  increase depth. Any match retains the F04 tier, flags and original
+  placement evidence. A missing list means the scan did not complete.
+  The separate `parent_junction_unresolved` list records the first
+  witness per parent, name and reason for missing or unreadable sequence,
+  ambiguous primary alignments, or a non-matching window without a
+  10-edit advantage for the unexpanded path. These also block rescue
+  but are not evidence of inheritance. Filtered records do not vote.
 * Compare each read with unexpanded and expanded paths between unique
   41 and 61 bp anchors outside all equivalent placements. Require agreement
   across both anchor sizes and a 200 bp flank comparison for
@@ -392,7 +422,7 @@ does not perform regional assembly, discover new variants or reassign reads
 between chromosomes.
 
 ```bash
-python -m pytest tests/test_trio_phase_review.py tests/test_trio_repeat_review.py tests/test_trio_f05_background.py -q
+python -m pytest tests/test_trio_phase_review.py tests/test_trio_repeat_review.py tests/test_trio_f05_*.py -q
 ```
 
 For the opt-in 30 bp replay, 93-record input manifest, indexed simulation

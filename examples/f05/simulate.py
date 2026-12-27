@@ -277,6 +277,65 @@ EXTRA = [
 ]
 
 
+# Preserve the original analysis strata independently of the observed CIGAR.
+REPORTING_GROUPS = {
+    "carrier": {
+        "inherited",
+        "single",
+        "shifted",
+        "near_ALT",
+        "upstream_ALT",
+        "noise_ALT",
+        "short_ALT",
+        "short_noisy",
+        "short_shifted",
+        "balanced_gaps",
+        "masked_ALT",
+        "far_ALT",
+        "alt_deletion",
+        "shift_gap",
+        "carrier_noisy",
+        "single_noise",
+    },
+    "low_info": {
+        "low_depth",
+        "one_hp",
+        "strand",
+        "split_ps",
+        "unphased",
+        "one_reverse",
+        "low_ratio",
+        "partial_pair",
+    },
+    "unexpanded": {
+        "clean",
+        "upstream_REF",
+        "near_REF",
+        "noisy_REF",
+        "short_REF",
+        "realistic_REF",
+        "strand_snv",
+        "near_gap",
+    },
+    "shorter": {"contraction", "deletion_REF"},
+    "cancellation": {"canceled"},
+}
+
+
+def target_length_insertion(paths, d):
+    """Count a trial once, independent of scenario name or F05 decision."""
+    for role in "FM":
+        with pysam.AlignmentFile(paths[role]) as src:
+            for read in src.fetch(CH):
+                pos = read.reference_start
+                for op, size in read.cigartuples:
+                    if op == 1 and size == d and pos in (A, A + d):
+                        return 1
+                    if op in (0, 2, 3, 7, 8):
+                        pos += size
+    return 0
+
+
 def one(job):
     seed, index = job
     result = []
@@ -319,6 +378,8 @@ def one(job):
                 target_support={"F": 0, "M": 0},
             )
             f["evidence"]["0.08"]["novel_read_names"].update(F=[], M=[])
+            (group,) = [k for k, cases in REPORTING_GROUPS.items() if case in cases]
+            observed = target_length_insertion(paths, len(ins))
             e = review_f05((call, ref, paths, specs, 0.08, "sim"), [f])
             audit = e.get("repeat_review", {})
             result.append(
@@ -326,6 +387,8 @@ def one(job):
                     seed=seed,
                     index=index,
                     case=case,
+                    reporting_group=group,
+                    target_length_insertion=observed,
                     source=source,
                     length=len(ins),
                     strict=e.get("original_strict_tier", e["tier"]),
@@ -354,6 +417,12 @@ def main():
     print(
         len(rows), "trials;", sum(r["decision"] == "RESCUED" for r in rows), "rescued"
     )
+    for key, value in [("reporting_group", k) for k in REPORTING_GROUPS] + [
+        ("target_length_insertion", 1)
+    ]:
+        subset = [r for r in rows if r[key] == value]
+        rescued = sum(r["decision"] == "RESCUED" for r in subset)
+        print(f"{key}={value}: {rescued}/{len(subset)} rescued")
 
 
 if __name__ == "__main__":

@@ -190,13 +190,20 @@ def test_junction_boundaries(tmp_path, role, side, flank):
     )
     result = review_f05(job, [local])
     check = result["parent_placement_check"][role]
+    assert result["repeat_review"]["status"] == "HELD"
+    assert result["tier"] != "HIGH_CONFIDENCE_CANDIDATE"
     if flank == 49:
-        assert result["repeat_review"]["status"] == "RESCUED"
-        assert result["tier"] == "HIGH_CONFIDENCE_CANDIDATE"
+        # F04 excludes this read here. A one-base rotation has 50 bp on both sides.
+        assert check["short_names"] == check["full_names"] == []
+        positions = {
+            m["start"]
+            for m in result["repeat_review"]["parent_junction_matches"]
+            if m["name"] == "carrier" and m["role"] == role and m["flank"] == 50
+        }
+        assert 401 not in positions
+        assert (402 if side == "left" else 400) in positions
     else:
-        assert result["repeat_review"]["status"] == "HELD"
         assert "carrier" in check["full_names" if flank == 200 else "short_names"]
-        assert result["tier"] != "HIGH_CONFIDENCE_CANDIDATE"
 
 
 def test_sv_length_stays_on_strict_path(tmp_path):

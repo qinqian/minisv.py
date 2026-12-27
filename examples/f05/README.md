@@ -6,7 +6,7 @@ Run from a checkout with Python 3.12. Use a new output filename.
 
 ```bash
 python -m pip install . pytest
-python -m pytest -q tests/test_trio_f05_background.py
+python -m pytest -q tests/test_trio_f05_background.py tests/test_trio_f05_parental_junction.py
 python examples/f05/simulate.py trials.tsv --workers 8
 ```
 
@@ -15,10 +15,34 @@ supplies the linked F03 record directly. It runs F04 and F05, not discovery.
 Indices 0–39 use seed 504002 + index for 23 scenarios and 680371 + index
 for 12 more. Each index sets insertion size (30 + index modulo 20), source
 parent and strand. The 1,400 rows are correlated challenges, not independent
-families. Expected rescues: 0/640 observable carrier challenges, 0/320
-low-information challenges, 240/320 unexpanded controls, 40/80 shorter
-controls and 40/40 exact cancellation controls. The last group generates
-the same observable sequence and CIGAR as an unexpanded allele.
+families. Expect 320 rescues. Each row includes two ways to group trials:
+
+* `reporting_group` preserves the historical scenario labels. These give
+  0/640 rescued in `carrier`, 0/320 in `low_info`, 240/320 in `unexpanded`,
+  40/80 in `shorter` and 40/40 in `cancellation`. The last group has the
+  same observable sequence and CIGAR as an unexpanded allele.
+* `target_length_insertion=1` means at least one parental alignment has
+  a CIGAR insertion of length d at boundary A or A + d (A = 800, zero-based).
+  Count each trial once. This is a simulation descriptor, not a test of
+  sequence identity. **0/680** such trials were rescued. The original
+  classification incorrectly included 40 `near_gap` trials in `unexpanded`:
+  they contain both an insertion of d − 5 bases at A − 38 and a d-base
+  insertion at A. Moving them to the target-length group leaves 240/280
+  rescues in the remaining unexpanded controls. No inputs were changed.
+
+Reproduce the split directly from the TSV:
+
+```python
+import csv
+from collections import Counter
+
+with open("trials.tsv") as fh:
+    rows = list(csv.DictReader(fh, delimiter="\t"))
+observed = [r for r in rows if r["target_length_insertion"] == "1"]
+print(Counter(r["reporting_group"] for r in observed))  # carrier: 640, unexpanded: 40
+print(Counter(r["case"] for r in observed if r["reporting_group"] != "carrier"))
+print(sum(r["decision"] == "RESCUED" for r in observed), len(observed))  # 0 680
+```
 
 ## Opt-in indel workflow
 
