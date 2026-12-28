@@ -11,6 +11,7 @@ from typing import Optional
 import rich_click as click
 
 from .eval import gc_read_bed
+from .denovo_cli import cli as denovo_cli
 from .phase import extract_phase_HP, annotate_HP
 
 ##from .cygafcall import GafParser as cy_GafParser
@@ -95,6 +96,9 @@ class EvalOpt:
 @click.pass_context
 def cli(ctx):
     pass
+
+
+cli.add_command(denovo_cli)
 
 
 #@cli.command()

@@ -1,0 +1,79 @@
+# Family de novo SV and indel workflow
+
+Run one family per manifest, including all siblings in the same run. The
+workflow uses prepared caller, assembly and trio sequencing data. For the
+allele models, read thresholds and promotion rules, see
+[Evidence and interpretation](DENOVO_FEATURES.md#evidence-and-interpretation).
+
+```bash
+minisv denovo init --father dad --mother mom --child kid --child sib -o family.json
+# Replace template paths with the input paths; remove unused optional inputs.
+minisv denovo check -m family.json
+minisv denovo run -m family.json -o results/run1 --workers 16 --error-rate 0.08
+minisv denovo export -i results/run1/all_reviewed.jsonl -o results/run1/events.tsv
+```
+
+## Inputs
+
+Use absolute paths, or run all commands from the same working directory.
+Supply an indexed reference FASTA and distinct indexed HiFi BAMs for both
+parents and every child. Sample names must agree with BAM read groups when
+present. The default minimum length is 50 bp. Set
+`minimum_variant_length` to 30 to include 30–49 bp indels. Use the same
+threshold for any precomputed C3 data.
+
+- **Candidate inputs:** per child, supply `candidate_vcf` or
+  `candidate_vcfs` (biallelic records with SVTYPE, integer SVLEN and RNAMES)
+  and/or a TRGT-denovo `trgt_signal` TSV. Catalog loci require
+  `trgt_directory` with indexed `SAMPLE.sorted.vcf.gz` and
+  `SAMPLE.spanning.sorted.bam` files. Keep the catalog bounds in TRID
+  (e.g. `chr1_300_400_demo`) or supply the catalog interval in POS and END.
+- **C3:** supply four `parent_assemblies` FASTAs in paternal then maternal
+  haplotype order and minimap2 2.31 with `--ds` support. Alternatively use
+  a per-child `parent_paf` with its optional matching `parent_gsv`, or a
+  filtered `c3_vcf` to skip alignment and filtering. A C3 pass alone is
+  not a high-confidence call.
+- **Local replay:** set each child's `local_directory` to a nonempty
+  directory of F03 JSON files with the original trio BAM paths. Pair this
+  with `c3_vcf` for replay without caller inputs. Use
+  `--recompute-local` with candidate inputs and TRGT files if inputs changed.
+  A new run with no catalog loci can still review reference-relative events.
+- **Insertion review:** provide `parent_haplotype_alignments` with F0,
+  F1, M0 and M1 entries. Each needs an indexed haplotype `fasta` and its
+  assembly-to-reference `paf` with cs tags. Missing projections cannot
+  establish parental absence. HP/PS tags are not required for ordinary
+  review. F05 requires the marker and sequence evidence described in
+  [the feature guide](DENOVO_FEATURES.md).
+
+## Review and output
+
+F03 reviews parental allele changes and checks siblings before assigning
+tiers. Its unresolved-origin route reopens TRGT data at 0.08 and applies
+only to eligible autosomal SVs. F04 reviews reference-relative deletions
+and insertions; F05 uses linked family evidence for eligible short repeat
+insertions at 0.08. Local links express compatibility, not identity.
+Different deletion intervals remain distinct. Parent-relative length
+changes are not reference-relative VCF alleles.
+
+Use a new output directory. Check `status.json` for `COMPLETE` before
+consuming results. `discovery/` contains the complete local and C3 evidence,
+including records outside INS/DEL review. `all_reviewed.jsonl` is partitioned
+into `high_confidence_candidates.jsonl`, `review_required.jsonl` and
+`insufficient_or_conflicting.jsonl`. Coordinates are zero-based, half-open;
+insertions use a boundary. `origin_review.jsonl` and `repeat_review.jsonl`
+preserve the evidence for special review routes. `summary.json` counts
+reviewed records, not benchmark loci. `provenance.json` records the manifest
+and module hashes.
+
+## Synthetic indexed example
+
+From a source checkout with the package installed:
+
+```bash
+python -m tests.test_trio_pipeline demo
+minisv denovo run -m demo/manifest.json -o demo-result --workers 1
+python -m pytest -q tests/test_trio_pipeline.py tests/test_denovo_cli.py tests/test_trio_prepare_io.py tests/test_minimum_variant_length.py
+```
+
+The example emits one 50 bp parent-relative insertion. The integration
+tests also realign synthetic reads with minimap2 at 30, 50 and 60 bp.
