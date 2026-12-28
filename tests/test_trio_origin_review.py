@@ -48,9 +48,11 @@ def fixture(tmp_path, *, delta=50, target=3, depth=15, case=""):
                 read.reference_id = 0
                 read.reference_start = 250 if alt and not child else 0
                 read.flag = 0 if case == sample + "_strand" else 16 * (i % 2)
-                if case == sample + "_hp":
+                if not child:
                     read.set_tag("PS", 100)
-                    read.set_tag("HP", 1)
+                    read.set_tag("HP", 1 + (i // 2) % 2)
+                    if case == sample + "_hp":
+                        read.set_tag("HP", 1)
                 read.mapping_quality = 60
                 if alt:
                     left = 350 - read.reference_start
@@ -152,6 +154,16 @@ def test_incomplete_cached_child_cannot_borrow_fresh_genotype(tmp_path):
     assert row["origin_review"]["reasons"] == ["INCOMPLETE_DIPLOID_FAMILY"]
 
 
+@pytest.mark.parametrize("key", ["single_change_deltas", "parent_phase"])
+def test_saved_promotion_needs_both_current_checks(tmp_path, key):
+    path, ref = fixture(tmp_path)
+    [row] = assign_tiers(review_cache(path, ref))
+    assert row["tier"] == HC
+    del row["origin_review"][key]
+    [held] = assign_tiers([row])
+    assert held["tier"] == "REVIEW_REQUIRED" and "evidence_route" not in held
+
+
 def test_recheck_after_trgt_move_cannot_reuse_promotion(tmp_path):
     path, ref = fixture(tmp_path)
     [promoted] = assign_tiers(review_cache(path, ref))
@@ -209,3 +221,96 @@ def test_tied_explanations_must_share_the_same_precursor():
     assert not one_change(local, event)
     models["M1"] = "TTT"
     assert not one_change(local, event)
+
+
+@pytest.mark.parametrize("parent", ["dad", "mom"])
+@pytest.mark.parametrize(
+    "mode", ["partial", "absent", "split_ps", "core_only", "bad_ps", "both"]
+)
+def test_phase_evidence_in_each_window(tmp_path, parent, mode):
+    _, ref = fixture(tmp_path)
+    path = ref.parent / (parent + ".bam")
+    with pysam.AlignmentFile(path) as src:
+        reads = list(src)
+        header = src.header
+    for i, r in enumerate(reads):
+        if mode == "absent" or (mode in ("partial", "both") and i == 0):
+            r.set_tag("HP", None)
+            r.set_tag("PS", None)
+        elif mode == "partial":
+            r.set_tag("HP", 2)
+        elif mode == "split_ps":
+            r.set_tag("PS", 100 + r.get_tag("HP"))
+        elif mode == "bad_ps":
+            r.set_tag("PS", "100")
+        elif mode == "core_only":
+            r.set_tag("HP", 1 if i < 10 else 2)
+            if i >= 10:
+                r.reference_start = 200
+                r.query_sequence = "A" * 800
+                r.cigarstring = "800M"
+    with pysam.AlignmentFile(path, "wb", header=header) as dst:
+        for r in reads:
+            dst.write(r)
+    pysam.index(str(path))
+    cache, _ = prepare(ref.parent, tmp_path / "replayed")
+    [row] = assign_tiers(review_cache(cache, ref))
+    audit = row["origin_review"]
+    if mode == "both":
+        assert row["tier"] == HC and row["origin_ambiguous"]
+        return
+    assert row["tier"] == "REVIEW_REQUIRED" and row["audit_flags"] == [FLAG]
+    assert audit["status"] == "HELD" and "evidence_route" not in row
+    role = "F" if parent == "dad" else "M"
+    assert role + "_FLANK_PHASE_COVERAGE_UNRESOLVED" in audit["reasons"]
+    assert (role + "_CORE_PHASE_COVERAGE_UNRESOLVED" in audit["reasons"]) == (
+        mode != "core_only"
+    )
+
+
+@pytest.mark.parametrize("parent", ["dad", "mom"])
+@pytest.mark.parametrize("precursor", [299, 410])
+def test_supported_nonminimum_copy_changes_signed_delta(tmp_path, parent, precursor):
+    inputs = tmp_path / "inputs"
+    make_inputs(inputs)
+    for sample in ("dad", "mom", "kid"):
+        second = 350 if sample == "kid" else precursor if sample == parent else 400
+        gt = "1/2" if second != 400 else "1/1"
+        write_calls(inputs, sample, f"{gt}:400,{second}")
+        vcf = inputs / (sample + ".sorted.vcf.gz")
+        with pysam.BGZFile(str(vcf)) as f:
+            data = f.read().decode()
+        data = data.replace(
+            "A" + ALT + ",A" + "T" * 100,
+            "A" * 401 + "," + "A" * (1 + (second if second != 400 else 350)),
+        )
+        with pysam.BGZFile(str(vcf), "w") as f:
+            f.write(data.encode())
+        pysam.tabix_index(str(vcf), preset="vcf", force=True)
+        path = inputs / (sample + ".bam")
+        with pysam.AlignmentFile(path) as src:
+            header = src.header
+        with pysam.AlignmentFile(path, "wb", header=header) as dst:
+            for i in range(12):
+                size = 400 if i < 6 else second
+                r = pysam.AlignedSegment(header)
+                r.query_name = f"{sample}_{i}"
+                r.reference_id = 0
+                r.reference_start = 0
+                r.mapping_quality = 60
+                r.flag = 16 * (i % 2)
+                r.set_tag("HP", 1 + int(i >= 6))
+                r.set_tag("PS", 100)
+                r.query_sequence = "A" * (900 + size)
+                r.cigarstring = f"350M{size-100}I650M"
+                dst.write(r)
+        pysam.index(str(path))
+    cache, _ = prepare(inputs, tmp_path / "local")
+    [row] = assign_tiers(review_cache(cache, inputs / "ref.fa"))
+    assert row["delta"] == -50 and row["flank_recheck"]["C"]["specific"] == 6
+    assert row["tier"] == "REVIEW_REQUIRED" and row["audit_flags"] == [FLAG]
+    audit = row["origin_review"]
+    assert audit["status"] == "HELD"
+    assert audit["single_change_deltas"] == sorted([-50, 350 - precursor])
+    assert "COMPETING_SIGNED_DELTA" in audit["reasons"]
+    assert len(audit["common"]) == 6 and audit["other"] == 6
