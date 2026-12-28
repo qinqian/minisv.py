@@ -32,14 +32,37 @@ def _sequence(read, left, right):
 
 def unique_reads(path, chrom, left, right):
     """Fetch primary alignments spanning this interval, once per molecule."""
-    by_name = {}
     with pysam.AlignmentFile(path, "rb", require_index=True) as source:
-        for read in source.fetch(chrom, left, right):
-            name = read.query_name
-            if not name or name == "*" or not 20 <= read.mapping_quality < 255:
-                continue
-            if query_interval(read, left, right, 0) is not None:
-                by_name[name] = read if name not in by_name else None
+        return unique_spanning(source.fetch(chrom, left, right), left, right)
+
+
+def unique_spanning(records, left, right, *, unresolved=None):
+    """Resolve duplicate primary names separately for each tested interval."""
+    by_name = {}
+    for read in records:
+        name = read.query_name
+        if not name or name == "*" or not 20 <= read.mapping_quality < 255:
+            continue
+        if unresolved is not None and not read.query_length:
+            # Missing SEQ is not an observation of the reference allele.
+            if (
+                not read.is_unmapped
+                and not read.is_secondary
+                and not read.is_supplementary
+                and not read.is_duplicate
+                and not read.is_qcfail
+                and read.reference_start <= left
+                and read.reference_end is not None
+                and read.reference_end >= right
+                and read.cigartuples
+                and not any(op == 5 for op, _ in read.cigartuples)
+            ):
+                unresolved[name] = "missing_sequence"
+            continue
+        if query_interval(read, left, right, 0) is not None:
+            if unresolved is not None and name in by_name:
+                unresolved[name] = "duplicate_primary"
+            by_name[name] = read if name not in by_name else None
     return {name: read for name, read in by_name.items() if read is not None}
 
 
