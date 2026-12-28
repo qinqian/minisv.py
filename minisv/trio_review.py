@@ -236,7 +236,7 @@ def assign_tiers(events, *, sibling_events=()):
             audit
             and audit.get("status") in {"PENDING_FAMILY", "PROMOTED"}
             and audit.get("event_id") == event.get("event_id")
-            and audit.get("evidence_sha256") == evidence_key(event)
+            and audit.get("evidence_sha256") == evidence_key(event, audit)
             and audit.get("reasons") == []
             and eligible(dict(event, audit_flags=flags), RATE)
             and flags == {FLAG}

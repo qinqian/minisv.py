@@ -187,8 +187,19 @@ The reviewer reloads diploid models, enumerates all tied best transmissions,
 and rechecks the indexed BAMs. Each explanation must change exactly one
 allele from the same precursor to the same target by the same signed delta.
 The unchanged allele must match exactly; no parental allele may be the target.
-Both core and extended parental windows need both strands. Fully phased
-coverage confined to one HP in one phase set blocks promotion. Missing
+For each other transmission that changes only the target and leaves the
+second child allele identical, check the signed length even when the edit
+cost is higher. Every called parental sequence must already pass the
+discriminating-read check. A different sign or magnitude keeps the candidate
+under review (`COMPETING_SIGNED_DELTA`); retain the observed child evidence.
+
+Both core and extended parental windows need both strands. For each parent,
+require HP1 and HP2 in the same nonnegative integer PS in both windows.
+Each HP needs at least one spanning read compatible with that parent's
+models at 8%, discounting the added 400 bp in the extended denominator.
+Untagged reads cannot fill a missing copy. A parent without this evidence
+keeps the event in `REVIEW_REQUIRED`. This requirement applies only to
+promotion with unresolved origin. Missing
 sequence, ambiguous primary molecules or repeated PacBio molecule IDs
 also block promotion. At least three target molecules on both strands
 combined must support both windows and represent at least 20% of the
@@ -199,7 +210,9 @@ records (including non-passing siblings) via `sibling_events` with the same
 family IDs. Only then can a candidate carry the evidence route
 `LOCAL_NOVEL_ALLELE_ORIGIN_UNRESOLVED`. The event keeps `origin_ambiguous`,
 `original_strict_tier`, `original_strict_flags` and an `origin_review` audit
-with status, reasons, shared names, depth and other-allele support. This is
+with status, reasons, shared names, depth, other-allele support,
+`single_change_deltas` and per-window `parent_phase` counts by PS and HP.
+Re-run review before tiering older saved audits. This is
 not a parental assignment. Run the indexed regressions with
 `python -m pytest tests/test_trio_origin_review.py -q`.
 

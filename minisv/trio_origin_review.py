@@ -15,7 +15,7 @@ ROUTE = "LOCAL_NOVEL_ALLELE_ORIGIN_UNRESOLVED"
 RATE = 0.08
 
 
-def evidence_key(event):
+def evidence_key(event, audit):
     """Bind the raw-read audit to the reviewed family, allele and support."""
     keys = (
         "event_id",
@@ -36,6 +36,9 @@ def evidence_key(event):
         "parent_allele_coverage",
     )
     fields = [event.get(k) for k in keys]
+    # Audits from before the positive copy and signed-delta gates cannot
+    # authorize a promotion when a saved family batch is tiered again.
+    fields.extend([audit.get("single_change_deltas"), audit.get("parent_phase")])
     return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
 
 
@@ -54,8 +57,8 @@ def eligible(event, rate):
     )
 
 
-def one_change(local, event):
-    """Every tied transmission must describe exactly the same sequence change."""
+def one_change(local, event, audit=None):
+    """Require one best precursor and a consistent delta across all viable copies."""
     models = local["models"]
     target = event["child_sequence"]
     if any(s == target for k, s in models.items() if k.startswith(("F", "M"))):
@@ -64,37 +67,66 @@ def one_change(local, event):
     if not transmissions:
         return False
     best = min(t["total_edit_distance"] for t in transmissions)
-    roles, templates = set(), set()
+    roles, templates, deltas = set(), set(), set()
     for t in transmissions:
-        if t["total_edit_distance"] != best:
-            continue
         changed = []
         for ck, pk in (("paternal_child", "father"), ("maternal_child", "mother")):
             child, parent = models[t[ck]], models[t[pk]]
             if child != parent:
-                changed.append(child)
-                roles.add(t[pk][0])
-                templates.add(parent)
-                if len(child) - len(parent) != event["delta"]:
-                    return False
-        if changed != [target]:
-            return False
-    return roles == {"F", "M"} and len(templates) == 1
+                changed.append((child, parent, t[pk][0]))
+        if len(changed) != 1 or changed[0][0] != target:
+            if t["total_edit_distance"] == best:
+                return False
+            continue
+        child, parent, role = changed[0]
+        deltas.add(len(child) - len(parent))
+        if t["total_edit_distance"] == best:
+            roles.add(role)
+            templates.add(parent)
+    if audit is not None:
+        audit["single_change_deltas"] = sorted(deltas)
+    return roles == {"F", "M"} and len(templates) == 1 and deltas == {event["delta"]}
+
+
+def _phase_counts(rows, role, flank_length):
+    """Count projected reads compatible with this parent's models by PS and HP."""
+    blocks = {}
+    for read in rows:
+        hp, ps = read["hp"], read["ps"]
+        if not (
+            isinstance(hp, int) and hp in (1, 2) and isinstance(ps, int) and ps >= 0
+        ):
+            continue
+        distance = min(d for k, d in read["distances"].items() if k.startswith(role))
+        if distance > RATE * max(1, read["length"] - flank_length):
+            continue
+        counts = blocks.setdefault(str(ps), {"1": 0, "2": 0})
+        counts[str(hp)] += 1
+    return blocks
 
 
 def _read_checks(local, flank, event, audit):
     core = local["full_reads"]
     reasons = audit["reasons"]
+    audit["parent_phase"] = {}
     for role in "FM":
-        for rows in (core[role], flank[role]):
+        windows = {}
+        audit["parent_phase"][role] = windows
+        covered = []
+        for label, rows, extra in (
+            ("core", core[role], 0),
+            ("flank", flank[role], 400),
+        ):
             if len({r["reverse"] for r in rows}) < 2:
                 reasons.append(role + "_ONE_STRAND")
-            if (
-                rows
-                and all(r["ps"] is not None and r["hp"] in (1, 2) for r in rows)
-                and len({(r["ps"], r["hp"]) for r in rows}) == 1
-            ):
-                reasons.append(role + "_ONE_PHASED_HAPLOTYPE")
+            blocks = _phase_counts(rows, role, extra)
+            windows[label] = blocks
+            diploid = {ps for ps, counts in blocks.items() if all(counts.values())}
+            covered.append(diploid)
+            if not diploid:
+                reasons.append(f"{role}_{label.upper()}_PHASE_COVERAGE_UNRESOLVED")
+        if all(covered) and not covered[0].intersection(covered[1]):
+            reasons.append(role + "_NO_COMMON_DIPLOID_PHASE_SET")
     shared = set(event["local_recheck"]["novel_read_names"]["C"]).intersection(
         event["flank_recheck"]["C"]["specific_names"]
     )
@@ -160,9 +192,15 @@ def audit_origin(event, local, directory, reference, bams, strict_review):
     ):
         why.append("INCOMPLETE_DIPLOID_FAMILY")
         return result
-    if models != local["models"] or not one_change(fresh, event):
+    if models != local["models"]:
         why.append("NONUNIQUE_OR_CHANGED_ALLELE_EXPLANATION")
         return result
+    if not one_change(fresh, event, result):
+        if len(result.get("single_change_deltas", [])) > 1:
+            why.append("COMPETING_SIGNED_DELTA")
+        else:
+            why.append("NONUNIQUE_OR_CHANGED_ALLELE_EXPLANATION")
+            return result
     fresh["full_reads"] = {}
     for r in "CFM":
         with pysam.AlignmentFile(str(bams[r]), require_index=True) as bam:
@@ -200,5 +238,5 @@ def audit_origin(event, local, directory, reference, bams, strict_review):
     result["reasons"] = sorted(set(why))
     if not why:
         result["status"] = "PENDING_FAMILY"
-        result["evidence_sha256"] = evidence_key(event)
+        result["evidence_sha256"] = evidence_key(event, result)
     return result
