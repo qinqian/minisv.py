@@ -136,6 +136,9 @@ def export_events(source, output):
         "mother_target",
         "c3_associated",
         "audit_flags",
+        "junctions",
+        "parent_topology",
+        "structural_eligible",
     ]
     from .trio_vcf import validate_output_paths
 
@@ -151,7 +154,15 @@ def export_events(source, output):
                 event = json.loads(line)
                 row = {key: event.get(key, "") for key in fields[:12]}
                 support = event.get("flank_recheck", {})
+                structural = event.get("structural_confidence", {})
                 row.update(
+                    junctions=json.dumps(event["junctions"])
+                    if event.get("junctions")
+                    else "",
+                    parent_topology=structural.get("parent_topology", {}).get(
+                        "classification", ""
+                    ),
+                    structural_eligible=structural.get("eligible_high_confidence", ""),
                     child_specific=support.get("C", {}).get("specific", ""),
                     father_target=support.get("F", {}).get("target", ""),
                     mother_target=support.get("M", {}).get("target", ""),
