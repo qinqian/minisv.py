@@ -268,6 +268,76 @@ def test_phase_evidence_in_each_window(tmp_path, parent, mode):
     )
 
 
+@pytest.mark.parametrize("sample", ["dad", "mom"])
+@pytest.mark.parametrize("minor_depth", [0, 1, 2, 6])
+def test_two_reads_per_parental_haplotype(tmp_path, sample, minor_depth):
+    _, reference = fixture(tmp_path)
+    path = reference.parent / (sample + ".bam")
+    with pysam.AlignmentFile(path) as src:
+        header, reads = src.header, list(src)
+    assert len(reads) == 12
+    with pysam.AlignmentFile(path, "wb", header=header) as out:
+        for i, read in enumerate(reads):
+            read.set_tag("HP", 2 if i < minor_depth else 1)
+            out.write(read)
+    pysam.index(str(path))
+    cache, _ = prepare(reference.parent, tmp_path / "rechecked")
+    [event] = assign_tiers(review_cache(cache, reference))
+    assert event["origin_ambiguous"]
+    expected = HC if minor_depth >= 2 else "REVIEW_REQUIRED"
+    assert event["tier"] == expected
+    role = "F" if sample == "dad" else "M"
+    audit = event["origin_review"]
+    for window in ("core", "flank"):
+        assert audit["parent_phase"][role][window]["100"] == {
+            "1": 12 - minor_depth,
+            "2": minor_depth,
+        }
+    if minor_depth < 2:
+        assert audit["status"] == "HELD" and event["audit_flags"] == [FLAG]
+
+
+@pytest.mark.parametrize(
+    "case", ["split_block", "short", "incompatible", "alias", "reverse"]
+)
+def test_minor_copy_cannot_pool_weak_evidence(tmp_path, case):
+    _, ref = fixture(tmp_path)
+    path = ref.parent / "mom.bam"
+    with pysam.AlignmentFile(path) as src:
+        header, reads = src.header, list(src)
+    for i, read in enumerate(reads):
+        read.set_tag("HP", 2 if i >= 10 else 1)
+    last = reads[-1]
+    if case == "split_block":
+        last.set_tag("PS", 101)
+    elif case == "short":
+        last.reference_start = 200
+        last.query_sequence = "A" * 800
+        last.cigarstring = "800M"
+    elif case == "incompatible":
+        last.query_sequence = "A" * 300 + "T" * 100 + "A" * 600
+    elif case == "alias":
+        reads[-2].query_name = "movie/1/ccs"
+        last.query_name = "movie/1/0_1000"
+    else:
+        # Only the reverse-strand read carries the erroneous HP2 label.
+        reads[-2].set_tag("HP", 1)
+    with pysam.AlignmentFile(path, "wb", header=header) as out:
+        for read in reads:
+            out.write(read)
+    pysam.index(str(path))
+    cache, _ = prepare(ref.parent, tmp_path / "rechecked")
+    [row] = assign_tiers(review_cache(cache, ref))
+    assert row["tier"] == "REVIEW_REQUIRED" and "evidence_route" not in row
+    audit = row["origin_review"]
+    counts = audit["parent_phase"]["M"]
+    assert counts["core"]["100"]["2"] == (2 if case == "short" else 1)
+    assert counts["flank"]["100"]["2"] == 1
+    assert "M_FLANK_PHASE_COVERAGE_UNRESOLVED" in audit["reasons"]
+    if case == "split_block":
+        assert counts["flank"]["101"]["2"] == 1
+
+
 @pytest.mark.parametrize("parent", ["dad", "mom"])
 @pytest.mark.parametrize("precursor", [299, 410])
 def test_supported_nonminimum_copy_changes_signed_delta(tmp_path, parent, precursor):

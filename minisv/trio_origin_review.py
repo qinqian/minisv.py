@@ -13,6 +13,7 @@ from .trio_repeat_alleles import molecule_id
 FLAG = "ORIGIN_AMBIGUOUS"
 ROUTE = "LOCAL_NOVEL_ALLELE_ORIGIN_UNRESOLVED"
 RATE = 0.08
+MIN_MOLECULES_PER_HP = 2
 
 
 def evidence_key(event, audit):
@@ -36,9 +37,15 @@ def evidence_key(event, audit):
         "parent_allele_coverage",
     )
     fields = [event.get(k) for k in keys]
-    # Audits from before the positive copy and signed-delta gates cannot
-    # authorize a promotion when a saved family batch is tiered again.
-    fields.extend([audit.get("single_change_deltas"), audit.get("parent_phase")])
+    # An audit issued under the old one-molecule rule cannot authorize a
+    # promotion when a saved family batch is tiered again.
+    fields.extend(
+        [
+            audit.get("single_change_deltas"),
+            audit.get("parent_phase"),
+            MIN_MOLECULES_PER_HP,
+        ]
+    )
     return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
 
 
@@ -89,7 +96,7 @@ def one_change(local, event, audit=None):
 
 
 def _phase_counts(rows, role, flank_length):
-    """Count projected reads compatible with this parent's models by PS and HP."""
+    """Count independent compatible molecules within each PS and HP."""
     blocks = {}
     for read in rows:
         hp, ps = read["hp"], read["ps"]
@@ -100,9 +107,12 @@ def _phase_counts(rows, role, flank_length):
         distance = min(d for k, d in read["distances"].items() if k.startswith(role))
         if distance > RATE * max(1, read["length"] - flank_length):
             continue
-        counts = blocks.setdefault(str(ps), {"1": 0, "2": 0})
-        counts[str(hp)] += 1
-    return blocks
+        molecules = blocks.setdefault(str(ps), {"1": set(), "2": set()})
+        molecules[str(hp)].add(molecule_id(read["name"]))
+    return {
+        ps: {hp: len(names) for hp, names in groups.items()}
+        for ps, groups in blocks.items()
+    }
 
 
 def _read_checks(local, flank, event, audit):
@@ -121,7 +131,11 @@ def _read_checks(local, flank, event, audit):
                 reasons.append(role + "_ONE_STRAND")
             blocks = _phase_counts(rows, role, extra)
             windows[label] = blocks
-            diploid = {ps for ps, counts in blocks.items() if all(counts.values())}
+            diploid = {
+                ps
+                for ps, counts in blocks.items()
+                if min(counts.values()) >= MIN_MOLECULES_PER_HP
+            }
             covered.append(diploid)
             if not diploid:
                 reasons.append(f"{role}_{label.upper()}_PHASE_COVERAGE_UNRESOLVED")
