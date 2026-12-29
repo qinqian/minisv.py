@@ -81,6 +81,31 @@ def check_manifest(manifest):
     click.echo(json.dumps(dict(status="OK", children=len(config["children"]))))
 
 
+@cli.command("prepare-phase")
+@click.option(
+    "-m",
+    "--manifest",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+)
+@click.option(
+    "--father-phased", type=click.Path(exists=True, dir_okay=False, path_type=Path)
+)
+@click.option(
+    "--mother-phased", type=click.Path(exists=True, dir_okay=False, path_type=Path)
+)
+@click.option("-o", "--output", required=True, type=click.Path(path_type=Path))
+def prepare_phase_command(manifest, father_phased, mother_phased, output):
+    """Transfer verified parental HP/PS from matched BAMs into a new family run."""
+    from .trio_parent_phase import prepare_phase
+
+    try:
+        result = prepare_phase(manifest, output, father_phased, mother_phased)
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(json.dumps(result, indent=2))
+
+
 @cli.command("run")
 @click.option(
     "-m",
