@@ -126,6 +126,61 @@ def review_job(job):
     )
 
 
+def _combine_insertion_reviews(rows):
+    """Combine provenance only after each C3 representation has been reviewed."""
+    if len(rows) == 1:
+        return rows[0]
+    sources = ("c3_event_ids", "c3_record_ids")
+    ids = {key: sorted({v for row in rows for v in row[key]}) for key in sources}
+    evidence = [{k: v for k, v in row.items() if k not in sources} for row in rows]
+    if all(item == evidence[0] for item in evidence[1:]):
+        return dict(evidence[0], **ids)
+
+    # Never resolve disagreement by choosing the first caller or pooling reads.
+    # Keep the full per-source decisions, including any veto or failed rescue.
+    priority = {
+        "INSUFFICIENT_OR_CONFLICTING_EVIDENCE": 0,
+        "REVIEW_REQUIRED": 1,
+        "HIGH_CONFIDENCE_CANDIDATE": 2,
+    }
+    ordered = sorted(rows, key=lambda r: (priority[r["tier"]], r["c3_event_ids"]))
+    result = dict(ordered[0], **ids, representation_reviews=ordered)
+    flags = {f for row in rows for f in row["audit_flags"]}
+    result["audit_flags"] = sorted(flags | {"C3_REPRESENTATION_CONFLICT"})
+    if result["tier"] == "HIGH_CONFIDENCE_CANDIDATE":
+        result["tier"] = "REVIEW_REQUIRED"
+    result.pop("evidence_route", None)
+    if result.get("repeat_review", {}).get("status") == "RESCUED":
+        result["repeat_review"] = dict(status="HELD", reason="representation_conflict")
+    return result
+
+
+def _unique_insertions(calls, reviews):
+    """Compare actual alleles, not proximity, support names or a truncated hash."""
+    groups = {}
+    for call, row in zip(calls, reviews, strict=True):
+        ref, alt = call["ref"].upper(), call["alt"].upper()
+        key = (call["sample"], call["chrom"], call["pos0"], ref, alt)
+        if (
+            not alt.startswith(ref)
+            or len(alt) <= len(ref)
+            or set(ref + alt) - set("ACGT")
+        ):
+            # Symbolic/complex ALT text cannot prove sequence identity. F04's
+            # legacy ID only hashes ALT, so distinct unresolved calls can tie.
+            key += (call.get("event_id"), call["length"])
+        groups.setdefault(key, []).append(row)
+    counts = Counter(rows[0]["event_id"] for rows in groups.values())
+    for key, rows in groups.items():
+        event = _combine_insertion_reviews(rows)
+        if counts[event["event_id"]] > 1 and (
+            "INSERTION_REPRESENTATION_UNRESOLVED" in event["audit_flags"]
+        ):
+            suffix = hashlib.sha256(json.dumps(key).encode()).hexdigest()[:16]
+            event = dict(event, event_id=f"{event['event_id']}.unresolved.{suffix}")
+        yield event
+
+
 def review_c3_only(c3, config, children, rate, workers, out, local=()):
     groups = group_calls(c3, minimum=config.get("minimum_variant_length", 50))
     family_id = config["father"]["sample"] + "__" + config["mother"]["sample"]
@@ -165,7 +220,8 @@ def review_c3_only(c3, config, children, rate, workers, out, local=()):
             linked = [
                 [e for e in local if e["chrom"] == call["chrom"]] for call in insertions
             ]
-            reviewed.extend(pool.map(review_f05, ins_jobs, linked))
+            reviews = pool.map(review_f05, ins_jobs, linked)
+            reviewed.extend(_unique_insertions(insertions, reviews))
     _write_rows(out / "c3_only_reviewed.jsonl", reviewed)
     return reviewed
 
@@ -684,6 +740,8 @@ def run(manifest, output, workers=16, rate=0.08, recompute_local=False):
         state(out, "STRUCTURAL_JUNCTION_REVIEW", records=len(pending))
         structural = review_pending(pending, config, workers, out, rate)
         reviewed.extend(structural)
+        if len({r["event_id"] for r in reviewed}) != len(reviewed):
+            raise ValueError("Duplicate reviewed event ID; refusing to publish counts")
         tiers = {tier: [] for tier in TIER_FILES}
         for event in reviewed:
             event["variant_class"] = (

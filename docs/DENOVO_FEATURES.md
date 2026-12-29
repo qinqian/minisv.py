@@ -193,15 +193,18 @@ cost is higher. Every called parental sequence must already pass the
 discriminating-read check. A different sign or magnitude keeps the candidate
 under review (`COMPETING_SIGNED_DELTA`); retain the observed child evidence.
 
-Both core and extended parental windows need both strands. For each parent,
-require HP1 and HP2 in the same nonnegative integer PS in both windows.
-Each HP needs at least one spanning read compatible with that parent's
-models at 8%, discounting the added 400 bp in the extended denominator.
-Untagged reads cannot fill a missing copy. A parent without this evidence
-keeps the event in `REVIEW_REQUIRED`. This requirement applies only to
-promotion with unresolved origin. Missing
-sequence, ambiguous primary molecules or repeated PacBio molecule IDs
-also block promotion. At least three target molecules on both strands
+Only for unresolved-origin promotion, require **at least two distinct
+compatible molecules per haplotype** (HP1 and HP2) for each parent in
+each window. For a given parent, the same nonnegative integer PS must
+meet this threshold in the core and extended windows. The parents may
+have different PS values. Do not pool counts across phase sets or windows.
+Each window still needs both strands across the parent's reads. Compatibility
+uses that parent's models at 8%, discounting the added 400 bp in the extended
+denominator. Untagged reads cannot fill a missing copy. Insufficient phase
+depth alone keeps the event in `REVIEW_REQUIRED` with the counts preserved
+in `origin_review.parent_phase`. Missing sequence, ambiguous primary
+molecules or repeated PacBio molecule IDs also block promotion.
+At least three target molecules on both strands
 combined must support both windows and represent at least 20% of the
 extended child depth; require three separate reads favoring the other allele.
 
@@ -407,7 +410,8 @@ parental absence.
   including at least ten spanning reads per parent. Check any local
   re-review and the recorded minimum length for consistency. When
   caller records are supplied, verify the catalog link and at least
-  two distinct shared child names at this rate. A stale link cannot
+  two distinct shared child molecules per source record at this rate.
+  Do not pool singletons from separate callers. A stale link cannot
   substitute for these checks. Minimal synthetic jobs supply the
   local names and link directly, without full discovery metadata.
 * If the original child support is a proper subset of F03 support, check
