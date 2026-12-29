@@ -14,6 +14,7 @@ from .trio_finalize import (
     locus_events,
 )
 from .trio_local import full_read_evidence, validate_bams, validate_family
+from .trio_origin_review import FLAG, RATE, ROUTE, audit_origin, eligible, evidence_key
 
 
 def parent_allele_coverage(local, rate):
@@ -44,7 +45,30 @@ def parent_allele_coverage(local, rate):
     return result
 
 
-def review(local, events, reference, bams, rate=0.08):
+def review(local, events, reference, bams, rate=0.08, *, trgt_directory=None):
+    """Review raw evidence. Only assign_tiers can promote after sibling checks."""
+    output, raw = _strict_review(local, events, reference, bams, rate)
+    for event in output:
+        # Re-review returns untiered evidence even if the input was promoted.
+        event.pop("tier", None)
+        if event.get("evidence_route") == ROUTE:
+            event.pop("evidence_route")
+            event.pop("original_strict_tier", None)
+            event.pop("original_strict_flags", None)
+        event.pop("origin_review", None)
+        if eligible(event, rate):
+            event["origin_review"] = audit_origin(
+                event,
+                local,
+                trgt_directory or local.get("source_directory"),
+                reference,
+                bams,
+                _strict_review,
+            )
+    return output, raw
+
+
+def _strict_review(local, events, reference, bams, rate):
     """Recheck candidates against raw trio reads with 200 bp of flanking reference."""
     if not events:
         return [], {}
@@ -160,7 +184,7 @@ def review(local, events, reference, bams, rate=0.08):
             event["origin_ambiguous"]
             or len({k[0] for k in event["parent_sequences"]}) > 1
         ):
-            flags.append("ORIGIN_AMBIGUOUS")
+            flags.append(FLAG)
         if event["chrom"].removeprefix("chr") not in {str(n) for n in range(1, 23)}:
             flags.append("PLOIDY_NOT_VALIDATED")
         output.append(
@@ -177,27 +201,49 @@ def review(local, events, reference, bams, rate=0.08):
     return output, raw
 
 
-def assign_tiers(events):
+def assign_tiers(events, *, sibling_events=()):
     """Apply the family-level gate after reviewing every child in the batch."""
+    siblings = {}
+    for row in events:
+        key = (row.get("family_id"), row.get("trid"), row.get("child_sequence"))
+        siblings.setdefault(key, set()).add(row["sample"])
+    extra = {}
+    for row in sibling_events:
+        key = (row["family_id"], row["trid"], row["child_sequence"])
+        extra.setdefault(key, set()).add(row["sample"])
     for event in events:
-        event["same_sequence_siblings"] = sorted(
-            {
-                other["sample"]
-                for other in events
-                if other["sample"] != event["sample"]
-                and other["trid"] == event["trid"]
-                and other["child_sequence"] == event["child_sequence"]
-                and event.get("family_id")
-                and other.get("family_id") == event["family_id"]
-            }
+        key = (event.get("family_id"), event.get("trid"), event.get("child_sequence"))
+        shared = siblings[key].copy()
+        if event.get("origin_review"):
+            shared.update(event.get("same_sequence_siblings") or ())
+            shared.update(extra.get(key, ()))
+        event["same_sequence_siblings"] = (
+            sorted(shared - {event["sample"]}) if key[0] else []
         )
-        if event["same_sequence_siblings"]:
-            event["audit_flags"].append("EXACT_TARGET_ALLELE_SHARED_WITH_SIBLING")
         flags = set(event["audit_flags"])
+        if event.get("evidence_route") == ROUTE:
+            event.pop("evidence_route")
+            flags.add(FLAG)
+        if event["same_sequence_siblings"]:
+            flags.add("EXACT_TARGET_ALLELE_SHARED_WITH_SIBLING")
+        if event.get("origin_ambiguous"):
+            flags.add(FLAG)
         check = event.get("local_recheck", {})
         if check.get("incomplete_parents"):
             flags.add(INCOMPLETE_PARENT)
-        elif not flags and check.get("incomplete_parents") != []:
+        audit = event.get("origin_review")
+        pending = bool(
+            audit
+            and audit.get("status") in {"PENDING_FAMILY", "PROMOTED"}
+            and audit.get("event_id") == event.get("event_id")
+            and audit.get("evidence_sha256") == evidence_key(event, audit)
+            and audit.get("reasons") == []
+            and eligible(dict(event, audit_flags=flags), RATE)
+            and flags == {FLAG}
+        )
+        if pending:
+            flags.remove(FLAG)
+        if not flags and check.get("incomplete_parents") != []:
             # Legacy tier records lack proof that two copies were checked.
             flags.add("CONFIDENCE_EVIDENCE_INCOMPLETE")
         support = event.get("flank_recheck", {})
@@ -232,12 +278,25 @@ def assign_tiers(events):
             tier = "INSUFFICIENT_OR_CONFLICTING_EVIDENCE"
         else:
             tier = "REVIEW_REQUIRED"
+        if audit and audit.get("status") in {"PENDING_FAMILY", "PROMOTED"}:
+            if pending and not flags:
+                event.update(
+                    original_strict_tier="REVIEW_REQUIRED",
+                    original_strict_flags=[FLAG],
+                    evidence_route=ROUTE,
+                )
+                audit["status"] = "PROMOTED"
+            else:
+                flags.add(FLAG)
+                audit.update(
+                    status="HELD", reasons=sorted(flags - {FLAG}) or ["FAMILY_VETO"]
+                )
         event["audit_flags"] = sorted(flags)
         event["tier"] = tier
     return events
 
 
-def review_cache(path, reference, *, rate=0.08, minimum=50):
+def review_cache(path, reference, *, rate=0.08, minimum=50, trgt_directory=None):
     """Return per-locus raw-BAM reviews. Apply sibling tiers after batch review."""
 
     raw = Path(path).read_bytes()
@@ -252,5 +311,12 @@ def review_cache(path, reference, *, rate=0.08, minimum=50):
         str(path),
         hashlib.sha256(raw).hexdigest(),
     )
-    events, _ = review(local, result["events"], reference, local["source_bams"], rate)
+    events, _ = review(
+        local,
+        result["events"],
+        reference,
+        local["source_bams"],
+        rate,
+        trgt_directory=trgt_directory,
+    )
     return events

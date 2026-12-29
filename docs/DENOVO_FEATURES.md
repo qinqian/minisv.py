@@ -167,11 +167,57 @@ The local and sweep writers require fresh destination directories.
    strands, adequate parental depth and at least three discriminating reads
    per distinct parental allele. When a parent has two distinct sequences,
    require a five-edit advantage over the alternative.
-4. Assign tiers together across siblings. Unresolved origin, single-strand
-   evidence or an exact sibling match triggers review. Inadequate parental
+4. Assign tiers together across siblings. Single-strand evidence or an exact
+   sibling match triggers review. Unresolved origin normally triggers review,
+   with the narrowly defined exception below. Inadequate parental
    coverage, failed local rules, unresolved flanks, parental target support
    or unvalidated ploidy block high confidence. The high-confidence tier
    is restricted to human autosomes.
+
+### Novel allele with unresolved parental origin
+
+At rate 0.08 a parent-relative autosomal INS or DEL of at least 50 bp
+can pass when only the originating parent is unknown. No short indel or
+reference-relative event uses this path. Keep the indexed TRGT files
+available at the cache's source directory, or supply `trgt_directory` to
+`review` or `review_cache`. If the TRGT inputs cannot be read or validated,
+the case stays under review. Re-run the local analysis if the inputs changed.
+
+The reviewer reloads diploid models, enumerates all tied best transmissions,
+and rechecks the indexed BAMs. Each explanation must change exactly one
+allele from the same precursor to the same target by the same signed delta.
+The unchanged allele must match exactly; no parental allele may be the target.
+For each other transmission that changes only the target and leaves the
+second child allele identical, check the signed length even when the edit
+cost is higher. Every called parental sequence must already pass the
+discriminating-read check. A different sign or magnitude keeps the candidate
+under review (`COMPETING_SIGNED_DELTA`); retain the observed child evidence.
+
+Only for unresolved-origin promotion, require **at least two distinct
+compatible molecules per haplotype** (HP1 and HP2) for each parent in
+each window. For a given parent, the same nonnegative integer PS must
+meet this threshold in the core and extended windows. The parents may
+have different PS values. Do not pool counts across phase sets or windows.
+Each window still needs both strands across the parent's reads. Compatibility
+uses that parent's models at 8%, discounting the added 400 bp in the extended
+denominator. Untagged reads cannot fill a missing copy. Insufficient phase
+depth alone keeps the event in `REVIEW_REQUIRED` with the counts preserved
+in `origin_review.parent_phase`. Missing sequence, ambiguous primary
+molecules or repeated PacBio molecule IDs also block promotion.
+At least three target molecules on both strands
+combined must support both windows and represent at least 20% of the
+extended child depth; require three separate reads favoring the other allele.
+
+Call `assign_tiers` on the entire family after review. Pass additional local
+records (including non-passing siblings) via `sibling_events` with the same
+family IDs. Only then can a candidate carry the evidence route
+`LOCAL_NOVEL_ALLELE_ORIGIN_UNRESOLVED`. The event keeps `origin_ambiguous`,
+`original_strict_tier`, `original_strict_flags` and an `origin_review` audit
+with status, reasons, shared names, depth, other-allele support,
+`single_change_deltas` and per-window `parent_phase` counts by PS and HP.
+Re-run review before tiering older saved audits. This is
+not a parental assignment. Run the indexed regressions with
+`python -m pytest tests/test_trio_origin_review.py -q`.
 
 For a separate threshold sweep, call `minisv.trio_finalize.run(manifest, output)`
 with a JSON manifest such as
