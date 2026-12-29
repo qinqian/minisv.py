@@ -22,6 +22,8 @@ jobs:
           .pre-commit-config.yaml .github/workflows/denovo-tests.yml
           minisv/trio_*.py tests/test_trio_*.py tests/test_trgt_hypotheses.py
           docs/DENOVO_FEATURES.md .github/scripts/check_regressions.py
+          docs/DENOVO.md minisv/denovo_cli.py minisv/__main__.py
+          tests/test_denovo_cli.py tests/test_minimum_variant_length.py
   unit:
     runs-on: ubuntu-24.04
     steps:
@@ -32,8 +34,24 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install . pytest==8.3.5
+      - name: Install minimap2 for fresh C3 alignments
+        run: |
+          curl -fsSL --retry 3 https://github.com/lh3/minimap2/releases/download/v2.31/minimap2-2.31_x64-linux.tar.bz2 -o /tmp/mm2.tar.bz2
+          echo '300bc287f05eb890c6211fa7db043ce98320a401621fadd1cfdbeabd1a6e4ab5  /tmp/mm2.tar.bz2' | sha256sum -c -
+          tar -xjf /tmp/mm2.tar.bz2 -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/minimap2-2.31_x64-linux" >> "$GITHUB_PATH"
       - name: Candidate unit and indexed BAM integration tests
-        run: python -m pytest tests/test_trgt_hypotheses.py tests/test_trio_*.py -q
+        run: |
+          minimap2 --version
+          python -m pytest tests/test_trgt_hypotheses.py tests/test_trio_*.py tests/test_denovo_cli.py tests/test_minimum_variant_length.py -q
+      - name: Run the installed family workflow outside the checkout
+        run: |
+          python -m tests.test_trio_pipeline "$RUNNER_TEMP/family"
+          cd "$RUNNER_TEMP"
+          minisv denovo check -m family/manifest.json
+          minisv denovo run -m family/manifest.json -o reviewed --workers 1
+          minisv denovo export -i reviewed/high_confidence_candidates.jsonl -o events.tsv
+          grep -q HIGH_CONFIDENCE_CANDIDATE events.tsv
       - name: Export the synthetic indexed example for reviewers
         run: python -m tests.test_trio_candidate_locus trio-example
       - uses: actions/upload-artifact@v4

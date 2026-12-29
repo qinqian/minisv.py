@@ -410,7 +410,8 @@ parental absence.
   including at least ten spanning reads per parent. Check any local
   re-review and the recorded minimum length for consistency. When
   caller records are supplied, verify the catalog link and at least
-  two distinct shared child names at this rate. A stale link cannot
+  two distinct shared child molecules per source record at this rate.
+  Do not pool singletons from separate callers. A stale link cannot
   substitute for these checks. Minimal synthetic jobs supply the
   local names and link directly, without full discovery metadata.
 * If the original child support is a proper subset of F03 support, check

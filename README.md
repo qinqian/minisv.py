@@ -1,5 +1,8 @@
 ## <a name ="start"></a>Getting started
 
+For family-based de novo SV and indel analysis, see the
+[trio workflow](docs/DENOVO.md) or run `minisv denovo --help`.
+
 ```sh
 
 mamba create -n msvpy python==3.12 poetry seqtk samtools

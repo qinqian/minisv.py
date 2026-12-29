@@ -260,7 +260,15 @@ def related(c3, local):
     return len(names & supported) >= 2
 
 
-def run(manifest_path, output, rates=(0.05, 0.06, 0.08), workers=16, minimum=50):
+def run(
+    manifest_path,
+    output,
+    rates=(0.05, 0.06, 0.08),
+    workers=16,
+    minimum=50,
+    *,
+    empty_samples=(),
+):
     """Write a threshold sweep and optional C3 associations to a fresh directory."""
     if not rates or any(not 0 < r < 1 for r in rates):
         raise ValueError("Error rates must lie between zero and one")
@@ -279,11 +287,16 @@ def run(manifest_path, output, rates=(0.05, 0.06, 0.08), workers=16, minimum=50)
         if not sample or sample in samples:
             raise ValueError("Sample names must be unique and nonempty")
         samples.add(sample)
-        paths = sorted(Path(item["local_directory"]).glob("*.json"))
+        directory = Path(item["local_directory"])
+        paths = sorted(directory.glob("*.json"))
+        if sample in empty_samples:
+            if paths or not directory.is_dir():
+                raise ValueError(f"Expected an empty local directory for {sample}")
+            continue
         if not paths:
             raise ValueError(f"No local evidence files for {sample}")
         jobs.extend((sample, str(path), list(rates), minimum) for path in paths)
-    if not jobs:
+    if not jobs and not (samples and samples == set(empty_samples)):
         raise ValueError("No local evidence files")
     with new_directory(output) as stage:
         return _write_results(manifest, jobs, stage, rates, workers, minimum)
