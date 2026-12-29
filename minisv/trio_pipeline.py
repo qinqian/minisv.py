@@ -21,7 +21,13 @@ from .trio_origin_review import ROUTE
 from .trio_prepare import prepare_candidates
 from .trio_repeat_review import review_f05
 from .trio_review import assign_tiers, review
-from .trio_vcf import decode_info_value, read_names, staged_outputs
+from .trio_types import partition_for_review
+from .trio_vcf import (
+    decode_info_value,
+    read_names,
+    staged_outputs,
+    validate_output_paths,
+)
 
 
 def state(out, stage, **values):
@@ -222,15 +228,36 @@ def review_c3_only(c3, config, children, rate, workers, out, local=()):
 
 def run_c3(child, config, out, threads):
     """Reuse explicit evidence or align complete candidate molecules to parents."""
-    if child.get("c3_vcf"):
-        return child["c3_vcf"]
+    cached = child.get("c3_vcf")
+    source = cached or child["candidate_vcf"]
+    pending = out / "structural_pending.jsonl"
+    normalized = out / "c3_supported_input.vcf"
+    extra = out / "candidate_supported_input.vcf"
+    sources = [source]
+    if cached:
+        sources.extend(child.get("candidate_vcfs", []))
+        if child.get("candidate_vcf"):
+            sources.append(child["candidate_vcf"])
+    sources = list(dict.fromkeys(sources))
+    outputs = [normalized, pending, extra]
+    validate_output_paths(sources, outputs)
+    if any(path.exists() or path.is_symlink() for path in outputs):
+        raise FileExistsError(f"C3 outputs already exist in {out}")
+    if not cached and any(path != Path(source) for path in out.iterdir()):
+        raise FileExistsError(f"C3 requires an empty work directory: {out}")
+    count = partition_for_review(source, normalized, pending, append=False)
+    for path in sources[1:]:
+        partition_for_review(path, extra, pending)
+    if cached or not count:
+        return str(normalized)
+    return _align_c3(child, config, out, threads, str(normalized))
+
+
+def _align_c3(child, config, out, threads, vcf):
     from .cli import EvalOpt, opt
     from .filtercaller import othercaller_filterasm
     from .read_parser import load_reads
 
-    if any(out.iterdir()):
-        raise FileExistsError(f"C3 requires an empty work directory: {out}")
-    vcf = child["candidate_vcf"]
     minimum = config.get("minimum_variant_length", 50)
     paf, gsv = child.get("parent_paf"), child.get("parent_gsv")
     if not paf:
@@ -318,6 +345,8 @@ def c3_events(sample, vcf, local_paths):
         catalog.append((*catalog_interval(data), data["trid"]))
     groups = {}
     for a, info in read_records(vcf):
+        if info.get("SVTYPE") not in ("INS", "DEL"):
+            raise ValueError("Use partition_for_review before c3_events")
         if (
             int(a[1]) < 1
             or not info.get("SVTYPE")
@@ -371,7 +400,7 @@ def _candidates(child):
     return any(child.get(k) for k in ("candidate_vcf", "candidate_vcfs", "trgt_signal"))
 
 
-def validate(config, recompute_local=False):
+def validate(config, recompute_local=False, *, structural_only=False):
     """Validate the same inputs for check and run, before starting any alignment."""
     minimum = config.get("minimum_variant_length", 50)
     if isinstance(minimum, bool) or not isinstance(minimum, int) or minimum < 30:
@@ -407,6 +436,8 @@ def validate(config, recompute_local=False):
                 raise ValueError(f"BAM sample mismatch: {sample}")
             if any(lengths.get(c) != n for c, n in zip(bam.references, bam.lengths)):
                 raise ValueError(f"BAM/reference contig mismatch: {sample}")
+    if structural_only:
+        return
     paths = config.get("parent_haplotype_alignments")
     if paths:
         if set(paths) != {"F0", "F1", "M0", "M1"}:
@@ -461,6 +492,19 @@ def validate(config, recompute_local=False):
             if child.get("parent_gsv"):
                 raise ValueError("parent_gsv requires its matching parent_paf")
             haps = config.get("parent_assemblies", [])
+            if not haps and not child.get("trgt_signal"):
+                # Junction-only VCFs do not require child-to-parent alignment.
+                from .trio_types import normalize_record
+
+                sources = list(child.get("candidate_vcfs", []))
+                if child.get("candidate_vcf"):
+                    sources.append(child["candidate_vcf"])
+                if not any(
+                    normalize_record(row)[1]["SVTYPE"] in ("INS", "DEL")
+                    for source in sources
+                    for row, _ in read_records(source)
+                ):
+                    continue
             if len(haps) != 4:
                 raise ValueError("Four parental haplotype FASTAs required")
             for path in haps:
@@ -483,6 +527,7 @@ def _prepare_family(config, out, workers, recompute):
         cached = child.get("local_directory") and not recompute
         if _candidates(child) and not (cached and child.get("c3_vcf")):
             child["candidate_vcf"] = prepare_candidates(child, config, folder)
+            child.pop("candidate_vcfs", None)
         bams = family_bams(config, child)
         if cached:
             local = Path(child["local_directory"])
@@ -514,7 +559,7 @@ def _prepare_family(config, out, workers, recompute):
             for fields, info in read_records(
                 child.get("candidate_vcf") or child["c3_vcf"]
             ):
-                if info.get("TRID"):
+                if info.get("TRID") and info.get("SVTYPE") in ("INS", "DEL"):
                     trid = file_component(decode_info_value(info, "TRID"))
                     location = (fields[0], *candidate_region(fields, info))
                     if loci.setdefault(trid, location) != location:
@@ -675,12 +720,26 @@ def run(manifest, output, workers=16, rate=0.08, recompute_local=False):
         reviewed, passed, nlocal, nc3, nref = _review_family(
             config, out, workers, rate, recompute_local
         )
+        from .trio_structural import review_pending
+
+        pending = []
+        for child in config["children"]:
+            sample = child["sample"]
+            path = out / "children" / sample / "c3" / "structural_pending.jsonl"
+            with path.open() as stream:
+                pending.extend(dict(json.loads(line), sample=sample) for line in stream)
+        _write_rows(out / "structural_pending.jsonl", pending)
+        state(out, "STRUCTURAL_JUNCTION_REVIEW", records=len(pending))
+        structural = review_pending(pending, config, workers, out, rate)
+        reviewed.extend(structural)
         if len({r["event_id"] for r in reviewed}) != len(reviewed):
             raise ValueError("Duplicate reviewed event ID; refusing to publish counts")
         tiers = {tier: [] for tier in TIER_FILES}
         for event in reviewed:
             event["variant_class"] = (
-                "de_novo_SV" if abs(event["delta"]) >= 50 else "de_novo_indel"
+                "de_novo_SV"
+                if event["type"] in ("INV", "DUP", "BND") or abs(event["delta"]) >= 50
+                else "de_novo_indel"
             )
             tiers[event["tier"]].append(event)
         _write_rows(out / "all_reviewed.jsonl", reviewed)
@@ -691,6 +750,9 @@ def run(manifest, output, workers=16, rate=0.08, recompute_local=False):
             out / "repeat_review.jsonl", (r for r in reviewed if "repeat_review" in r)
         )
         summary = dict(
+            structural_reviewed_events=len(structural),
+            structural_pending_records=len(pending),
+            structural_pending_types=dict(Counter(r["type"] for r in pending)),
             rule_pass_events=passed,
             local_files=nlocal,
             c3_representations=nc3,

@@ -14,6 +14,7 @@ def test_public_commands_and_identity():
         "check",
         "run",
         "export",
+        "structural",
     }
     assert {"extract", "merge", "sv-trio-filter", "denovo"} <= set(minisv_cli.commands)
 

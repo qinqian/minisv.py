@@ -23,6 +23,7 @@ jobs:
           minisv/trio_*.py tests/test_trio_*.py tests/test_trgt_hypotheses.py
           docs/DENOVO_FEATURES.md .github/scripts/check_regressions.py
           docs/DENOVO.md minisv/denovo_cli.py minisv/__main__.py
+          docs/STRUCTURAL.md tests/test_sv_type_retention.py
           tests/test_denovo_cli.py tests/test_minimum_variant_length.py
   unit:
     runs-on: ubuntu-24.04
@@ -43,7 +44,7 @@ jobs:
       - name: Candidate unit and indexed BAM integration tests
         run: |
           minimap2 --version
-          python -m pytest tests/test_trgt_hypotheses.py tests/test_trio_*.py tests/test_denovo_cli.py tests/test_minimum_variant_length.py -q
+          python -m pytest tests/test_trgt_hypotheses.py tests/test_trio_*.py tests/test_denovo_cli.py tests/test_minimum_variant_length.py tests/test_sv_type_retention.py -q
       - name: Run the installed family workflow outside the checkout
         run: |
           python -m tests.test_trio_pipeline "$RUNNER_TEMP/family"

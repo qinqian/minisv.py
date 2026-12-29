@@ -23,7 +23,7 @@ present. The default minimum length is 50 bp. Set
 threshold for any precomputed C3 data.
 
 - **Candidate inputs:** per child, supply `candidate_vcf` or
-  `candidate_vcfs` (biallelic records with SVTYPE, integer SVLEN and RNAMES)
+  `candidate_vcfs` (biallelic INS/DEL with SVTYPE, SVLEN and RNAMES; DEL may use END)
   and/or a TRGT-denovo `trgt_signal` TSV. Catalog loci require
   `trgt_directory` with indexed `SAMPLE.sorted.vcf.gz` and
   `SAMPLE.spanning.sorted.bam` files. Keep the catalog bounds in TRID
@@ -44,6 +44,10 @@ threshold for any precomputed C3 data.
   establish parental absence. HP/PS tags are not required for ordinary
   review. F05 requires the marker and sequence evidence described in
   [the feature guide](DENOVO_FEATURES.md).
+
+For INV, DUP and BND, see [structural junction review](STRUCTURAL.md).
+Both fresh inputs and callers supplied alongside cached C3 records are
+screened for these events. Use `minisv denovo structural` for a standalone run.
 
 ## Review and output
 
