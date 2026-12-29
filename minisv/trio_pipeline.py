@@ -405,6 +405,11 @@ def validate(config, recompute_local=False, *, structural_only=False):
     minimum = config.get("minimum_variant_length", 50)
     if isinstance(minimum, bool) or not isinstance(minimum, int) or minimum < 30:
         raise ValueError("minimum_variant_length must be an integer >= 30")
+    if config.get("structural_confidence_policy", "audit") not in (
+        "audit",
+        "strict_v1",
+    ):
+        raise ValueError("Unknown structural_confidence_policy")
     for key in ("confidence_policy", "parent_readability_policy"):
         if config.get(key, "strict") != "strict":
             raise ValueError(f"Only strict {key} is supported")
@@ -437,6 +442,9 @@ def validate(config, recompute_local=False, *, structural_only=False):
             if any(lengths.get(c) != n for c, n in zip(bam.references, bam.lengths)):
                 raise ValueError(f"BAM/reference contig mismatch: {sample}")
     if structural_only:
+        for child in config["children"]:
+            if not isinstance(child.get("candidate_vcfs", []), list):
+                raise ValueError("candidate_vcfs must be a list")
         return
     paths = config.get("parent_haplotype_alignments")
     if paths:
@@ -720,7 +728,7 @@ def run(manifest, output, workers=16, rate=0.08, recompute_local=False):
         reviewed, passed, nlocal, nc3, nref = _review_family(
             config, out, workers, rate, recompute_local
         )
-        from .trio_structural import review_pending
+        from .trio_structural import review_pending, topology_counts
 
         pending = []
         for child in config["children"]:
@@ -751,6 +759,10 @@ def run(manifest, output, workers=16, rate=0.08, recompute_local=False):
         )
         summary = dict(
             structural_reviewed_events=len(structural),
+            structural_confidence_policy=config.get(
+                "structural_confidence_policy", "audit"
+            ),
+            parent_topology_classes=topology_counts(structural),
             structural_pending_records=len(pending),
             structural_pending_types=dict(Counter(r["type"] for r in pending)),
             rule_pass_events=passed,

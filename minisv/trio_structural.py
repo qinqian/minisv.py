@@ -1,7 +1,7 @@
 """Orientation-aware, sequence-based structural junction review.
 
-This experimental reviewer never promotes a structural event to high confidence:
-independent positive controls and parental haplotype validation are still required.
+Default audit mode retains review tiers. Optional strict_v1 additionally
+requires split topology, phased parental callability and type-specific evidence.
 Coordinates are zero-based interbase positions; L/R names the retained reference side.
 """
 import hashlib
@@ -16,6 +16,7 @@ import pysam
 
 from .trio_c3_only import indexed_fasta
 from .trio_local import validate_bams
+from .trio_repeat_alleles import molecule_id
 from .trio_types import mate_source, normalize_record
 
 
@@ -122,23 +123,36 @@ def molecule_evidence(bam, pair, alt, refs, rate, flank=200):
                     unresolved.add(read.query_name)
                 # Full primary sequence is preferred over hard-clipped supplementary sequence.
                 if old is None or len(read.query_sequence) > len(old[0]):
+                    clip = read.cigartuples[-1 if read.is_reverse else 0]
                     molecules[read.query_name] = (
                         read.get_forward_sequence().upper(),
-                        read.is_reverse,
+                        clip[1] if clip[0] == 5 else 0,
                     )
+    ids = Counter(molecule_id(n) for n in molecules)
+    unresolved.update(n for n in molecules if ids[molecule_id(n)] > 1)
     alt_reads, ref_names = [], [[], []]
-    for name, (seq, reverse) in molecules.items():
+    for name, (seq, offset) in molecules.items():
         da = distance(alt, seq)
         dr = [distance(ref, seq) for ref in refs]
         if da <= rate * len(alt) and min(dr) - da >= 10:
-            orientation = (
-                edlib.align(rc(alt), seq, mode="HW")["editDistance"]
-                < edlib.align(alt, seq, mode="HW")["editDistance"]
+            # Match the split to the physical read location of the junction,
+            # not a similar repeat elsewhere on the same molecule.
+            forward, reverse = [
+                edlib.align(query, seq, mode="HW", task="locations")
+                for query in (alt, rc(alt))
+            ]
+            orientation = reverse["editDistance"] < forward["editDistance"]
+            if reverse["editDistance"] == forward["editDistance"]:
+                unresolved.add(name)
+            best = reverse if orientation else forward
+            centers = sorted(
+                {offset + (start + end + 1) // 2 for start, end in best["locations"]}
             )
             alt_reads.append(
                 dict(
                     name=name,
                     reverse=orientation,
+                    junction_centers=centers,
                     alt_distance=da,
                     reference_distances=dr,
                 )
@@ -161,7 +175,8 @@ def molecule_evidence(bam, pair, alt, refs, rate, flank=200):
 
 
 def review_structural(job):
-    event, reference, bams, rate = job
+    event, reference, bams, rate = job[:4]
+    policy = job[4] if len(job) > 4 else "audit"
     event = dict(event, junction_evidence=[], audit_flags=list(event["audit_flags"]))
     flags = event["audit_flags"]
     try:
@@ -218,7 +233,9 @@ def review_structural(job):
             j["support"]["C"]["alt_specific"] >= 3 for j in event["junction_evidence"]
         )
     )
-    return event
+    from .trio_structural_confidence import assess
+
+    return assess(event, bams, policy)
 
 
 def structural_events(records, family_id, minimum=50):
@@ -293,6 +310,9 @@ def reciprocal_mates(event):
 
 
 def review_pending(records, config, workers, out, rate=0.08):
+    policy = config.get("structural_confidence_policy", "audit")
+    if policy not in ("audit", "strict_v1"):
+        raise ValueError("Unknown structural_confidence_policy")
     family_id = config["father"]["sample"] + "__" + config["mother"]["sample"]
     events, unresolved = structural_events(
         records, family_id, max(50, config.get("minimum_variant_length", 50))
@@ -333,27 +353,33 @@ def review_pending(records, config, workers, out, rate=0.08):
                 M=config["mother"]["bam"],
             ),
             rate,
+            policy,
         )
         for e in events
     ]
     with ProcessPoolExecutor(max_workers=workers) as pool:
         reviewed = list(pool.map(review_structural, jobs))
     # Shared junctions in siblings are retained as a transmission/mosaicism flag.
+    carriers = {}
     for event in reviewed:
-        if any(
-            other["sample"] != event["sample"]
-            and other["junctions"] == event["junctions"]
-            for other in reviewed
-        ):
+        for pair in event["junctions"]:
+            carriers.setdefault(pair, set()).add(event["sample"])
+    for event in reviewed:
+        if any(len(carriers[pair]) > 1 for pair in event["junctions"]):
             event["audit_flags"] = sorted(
                 set(event["audit_flags"] + ["JUNCTION_SHARED_WITH_SIBLING"])
             )
             event["tier"] = "INSUFFICIENT_OR_CONFLICTING_EVIDENCE"
+            event["structural_confidence"]["eligible_high_confidence"] = False
     for name, rows in [
         ("structural_reviewed.jsonl", reviewed),
         ("structural_unresolved.jsonl", unresolved),
+        (
+            "parent_topology_reviewed.jsonl",
+            [e["structural_confidence"]["parent_topology"] for e in reviewed],
+        ),
     ]:
-        with (Path(out) / name).open("w") as target:
+        with (Path(out) / name).open("x") as target:
             for row in rows:
                 target.write(json.dumps(row) + "\n")
     return reviewed
@@ -407,6 +433,10 @@ def run_manifest(manifest, output, workers=8, rate=0.08):
             stage="COMPLETE",
             input_records=len(records),
             reviewed_events=len(reviewed),
+            parent_topology_classes=topology_counts(reviewed),
+            structural_confidence_policy=config.get(
+                "structural_confidence_policy", "audit"
+            ),
             tiers=dict(Counter(e["tier"] for e in reviewed)),
             types=dict(Counter(e["type"] for e in reviewed)),
             child_junction_reproduced=dict(
@@ -437,3 +467,12 @@ def run_manifest(manifest, output, workers=8, rate=0.08):
             json.dumps(dict(stage="FAILED", error=str(error)))
         )
         raise
+
+
+def topology_counts(events):
+    return dict(
+        Counter(
+            e["structural_confidence"]["parent_topology"]["classification"]
+            for e in events
+        )
+    )
