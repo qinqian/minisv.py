@@ -1,3 +1,4 @@
+import csv
 import json
 from pathlib import Path
 
@@ -226,10 +227,27 @@ def test_parent_genotype_gate_in_final_outputs(tmp_path, partial):
         assert json.loads(high)["delta"] == 60
 
 
-def test_f03_origin_review_reaches_family_output(tmp_path):
+@pytest.mark.parametrize("weak_parent", [None, "dad", "mom"])
+def test_f03_origin_review_reaches_family_output(tmp_path, weak_parent):
+    import pysam
+    from click.testing import CliRunner
+
+    from minisv.denovo_cli import cli
     from tests.test_trio_origin_review import ROUTE, fixture
+    from tests.test_trio_review import prepare
 
     path, ref = fixture(tmp_path)
+    if weak_parent:
+        # All but one spanning molecule report the same parental haplotype.
+        bam = ref.parent / f"{weak_parent}.bam"
+        with pysam.AlignmentFile(bam) as source:
+            header, reads = source.header, list(source)
+        with pysam.AlignmentFile(bam, "wb", header=header) as target:
+            for i, read in enumerate(reads):
+                read.set_tag("HP", 2 if i == 0 else 1)
+                target.write(read)
+        pysam.index(str(bam))
+        path, _ = prepare(ref.parent, tmp_path / "rechecked")
     data = json.loads(path.read_text())
     c3 = tmp_path / "empty.vcf"
     c3.write_text("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
@@ -246,10 +264,35 @@ def test_f03_origin_review_reaches_family_output(tmp_path):
     manifest = tmp_path / "family.json"
     manifest.write_text(json.dumps(config))
     out = tmp_path / "result"
-    assert run(manifest, out, workers=1)["origin_promotions"] == 1
-    row = json.loads((out / "high_confidence_candidates.jsonl").read_text())
-    assert row["origin_ambiguous"] and row["evidence_route"] == ROUTE
+    summary = run(manifest, out, workers=1)
+    assert summary["origin_promotions"] == (0 if weak_parent else 1)
+    assert json.loads((out / "summary.json").read_text()) == summary
+    source = out / "all_reviewed.jsonl"
+    row = json.loads(source.read_text())
+    assert row["origin_ambiguous"]
     assert row == json.loads((out / "origin_review.jsonl").read_text())
+    high = (out / "high_confidence_candidates.jsonl").read_text()
+    review = (out / "review_required.jsonl").read_text()
+    if weak_parent:
+        assert not high and json.loads(review) == row
+        assert row["tier"] == "REVIEW_REQUIRED" and "evidence_route" not in row
+        assert row["origin_review"]["status"] == "HELD"
+        role = "F" if weak_parent == "dad" else "M"
+        for window in ("core", "flank"):
+            phase = row["origin_review"]["parent_phase"][role][window]
+            assert phase["100"] == {"1": 11, "2": 1}
+    else:
+        assert not review and json.loads(high) == row
+        assert row["tier"] == "HIGH_CONFIDENCE_CANDIDATE"
+        assert row["evidence_route"] == ROUTE
+    tsv = tmp_path / "events.tsv"
+    result = CliRunner().invoke(cli, ["export", "-i", str(source), "-o", str(tsv)])
+    assert result.exit_code == 0, result.output
+    with tsv.open(newline="") as stream:
+        [exported] = csv.DictReader(stream, delimiter="\t")
+    assert exported["event_id"] == row["event_id"]
+    assert exported["tier"] == row["tier"]
+    assert exported["evidence_route"] == row.get("evidence_route", "")
 
 
 @pytest.mark.parametrize("linked", [True, False])
