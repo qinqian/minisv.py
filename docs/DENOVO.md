@@ -55,6 +55,18 @@ insertions at 0.08. Local links express compatibility, not identity.
 Different deletion intervals remain distinct. Parent-relative length
 changes are not reference-relative VCF alleles.
 
+The workflow counts concrete reference insertions once per child, contig,
+VCF position and complete REF/ALT pair (ignoring DNA letter case). It
+does not merge shifted breakpoints or different equal-length sequences.
+Each C3 representation is reviewed before combining its source IDs.
+Concordant results retain all `c3_event_ids` and `c3_record_ids` without
+adding read counts. Conflicts retain the per-source `representation_reviews`,
+carry `C3_REPRESENTATION_CONFLICT` and cannot be high confidence.
+The original C3 evidence and `c3_representations` remain available;
+`c3_only_reviewed`, tier files and export count the combined results.
+Re-run the family workflow for older results; export alone does not
+recompute evidence or reconcile duplicate records.
+
 Use a new output directory. Check `status.json` for `COMPLETE` before
 consuming results. `discovery/` contains the complete local and C3 evidence,
 including records outside INS/DEL review. `all_reviewed.jsonl` is partitioned

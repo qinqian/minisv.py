@@ -87,7 +87,7 @@ def _check_c3_link(call, local, names):
         and records,
         reason,
     )
-    observed = set()
+    supported = set(names)
     for row in records:
         require(
             isinstance(row, dict)
@@ -95,8 +95,10 @@ def _check_c3_link(call, local, names):
             and all(isinstance(n, str) and n for n in row["names"]),
             reason,
         )
-        observed.update(row["names"])
-    require(len(set(names) & observed) >= 2, reason)
+        # Identical VCF alleles may bundle multiple callers before F05.
+        # Each source must substantiate the link on its own.
+        shared = supported.intersection(row["names"])
+        require(len({molecule_id(name) for name in shared}) >= 2, reason)
 
 
 def _local_model(e, events, haplotypes, ins, names):
