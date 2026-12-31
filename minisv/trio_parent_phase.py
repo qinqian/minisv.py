@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 import pysam
 
+from .trio_phase_tags import phase_pair
 from .trio_pipeline import validate
 from .trio_repeat_alleles import molecule_id
 from .trio_vcf import bam_input_paths, validate_output_paths
@@ -17,8 +18,13 @@ from .trio_vcf import bam_input_paths, validate_output_paths
 
 def _groups(bam, sample):
     groups = bam.header.to_dict().get("RG", [])
-    ids = {r["ID"] for r in groups}
-    if not ids or len(ids) != len(groups) or any(r.get("SM") != sample for r in groups):
+    ids = {r.get("ID") for r in groups}
+    if (
+        not ids
+        or not all(ids)
+        or len(ids) != len(groups)
+        or any(r.get("SM") != sample for r in groups)
+    ):
         raise ValueError(f"Expected one sample in BAM read groups: {sample}")
     return ids
 
@@ -29,15 +35,26 @@ def _key(read):
 
 
 def _identity(read, groups):
+    cigar = read.cigartuples
     if (
         read.flag & 0xF04
         or not 20 <= read.mapping_quality < 255
         or not read.query_sequence
-        or not read.cigartuples
+        or not cigar
         or not read.query_name
+        or read.query_name == "*"
+        or read.reference_id < 0
+        or read.reference_start < 0
+        or read.reference_end > read.header.get_reference_length(read.reference_name)
+        or any(op not in (0, 1, 2, 4, 7, 8) or n <= 0 for op, n in cigar)
+        or any(op == 4 for op, _ in cigar[1:-1])
+        or not any(op in (0, 7, 8) for op, _ in cigar)
     ):
         return None
-    group = read.get_tag("RG") if read.has_tag("RG") else None
+    tags = [(v, t) for k, v, t in read.get_tags(with_value_type=True) if k == "RG"]
+    if len(tags) > 1 or (tags and tags[0][1] != "Z"):
+        return None
+    group = tags[0][0] if tags else None
     if group is None and len(groups) == 1:
         group = next(iter(groups))
     if group not in groups:
@@ -53,20 +70,6 @@ def _identity(read, groups):
     )
 
 
-def _phase(read):
-    tags = [(k, v) for k, v in read.get_tags() if k in ("HP", "PS")]
-    hp, ps = (dict(tags).get(k) for k in ("HP", "PS"))
-    if (
-        len(tags) == 2
-        and isinstance(hp, int)
-        and hp in (1, 2)
-        and isinstance(ps, int)
-        and ps >= 0
-    ):
-        return hp, ps
-    return None
-
-
 def _index_source(db, source, groups, counts):
     # Use a disposable disk index: refined alignments need not be sorted.
     db.execute(
@@ -75,7 +78,7 @@ def _index_source(db, source, groups, counts):
     for read in source:
         if read.is_secondary or read.is_supplementary or not read.query_name:
             continue
-        tags = _phase(read)
+        tags = phase_pair(read)
         identity = _identity(read, groups) if tags else None
         data = json.dumps([identity, tags]) if identity else None
         counts["source_primary"] += 1
@@ -94,7 +97,10 @@ def _copy(db, original, groups, dest, counts):
             )
         counts["records"] += 1
         identity = _identity(read, groups)
-        if identity:
+        # Count every primary occurrence of a donor molecule before
+        # eligibility. Low MAPQ and aliases must not hide a second primary.
+        row = None
+        if read.query_name and not (read.is_secondary or read.is_supplementary):
             key = _key(read)
             row = db.execute(
                 "SELECT data, seen FROM reads WHERE id=?", (key,)
@@ -103,6 +109,8 @@ def _copy(db, original, groups, dest, counts):
                 if row[1]:
                     raise ValueError("Duplicate target molecule in original BAM")
                 db.execute("UPDATE reads SET seen=1 WHERE id=?", (key,))
+        if identity:
+            if row and row[0]:
                 expected, (hp, ps) = json.loads(row[0])
                 if list(identity) == expected:
                     read.set_tag("HP", hp)

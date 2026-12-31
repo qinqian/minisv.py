@@ -17,8 +17,8 @@ minisv denovo export -i results/run1/all_reviewed.jsonl -o results/run1/events.t
 
 If a parent has an untagged alignment and a separately phased BAM of **the
 same reads from the same sample and reference**, prepare a new family manifest
-before running discovery. This command transfers existing tags; it does not
-infer haplotypes. For example, use the refined BAM produced by LongcallD
+before running discovery. This command copies existing HP/PS observations
+without inferring haplotypes. For example, use the refined BAM produced by LongcallD
 with `--refine-aln`. Supply only the parent(s) that need tags.
 
 ```bash
@@ -30,20 +30,30 @@ minisv denovo run -m prepared/family.json -o results/phased --workers 16
 
 Use a new output directory, absolute input paths or the same working directory
 throughout, and candidate inputs plus an indexed TRGT directory. A cache-only
-manifest cannot be used. The new manifest drops local caches so that both
-windows are evaluated on the new BAMs; supplied C3 calls are retained. For
+manifest cannot be used. The new manifest keeps supplied C3 calls and drops
+local caches so both windows are evaluated on the new BAMs. For
 a paired comparison, use `--recompute-local` on the original run as well.
 
 Both BAMs must declare the parent in their read groups and agree on contig
 names, order and lengths (and reference checksums when present in both).
-An omitted read group tag is inferred only for a single-group BAM. Transfer
-requires a unique primary molecule, matching read name, read group, sequence,
-strand and reference span, and MAPQ 20–254 on both alignments. Ambiguous
-donors, secondary/supplementary alignments, duplicate or QC-failed reads and
-invalid HP/PS observations cannot supply phase evidence. Existing HP or PS in
-an original BAM selected for transfer, conflicting original molecules or zero
-transfers stop preparation. See `phase.json` for per-parent counts. Allow
-temporary disk space for a molecule index and the new indexed BAMs.
+Each alignment must have one valid `RG:Z` tag or belong to a single-group
+BAM if the tag is missing. A donor must carry exactly one integer HP (1 or 2)
+and one nonnegative integer PS. Multiple primary donors for a molecule
+leave it untagged.
+
+The two primary alignments must match in read name, read group, sequence,
+strand and reference span, with MAPQ 20–254 on both. The refined CIGAR may
+differ. Hard clips, internal soft clips, skipped reference segments,
+out-of-bounds spans, missing names and duplicate or QC-failed records
+are ineligible. The output keeps the original alignments.
+
+Preparation stops if a selected original BAM already contains HP or PS,
+if a usable donor has multiple original primary records, or if no tags
+transfer for a selected parent. A second original primary still counts
+at low MAPQ or under a CCS/subread alias of the same PacBio molecule.
+All selected parents must finish before the new directory is published. See
+`phase.json` for per-parent counts. Allow temporary disk space for a
+molecule index and the new indexed BAMs.
 
 The default workflow and confidence thresholds are unchanged. Transferred tags
 are not independent evidence of parental absence. Unresolved-origin promotion
