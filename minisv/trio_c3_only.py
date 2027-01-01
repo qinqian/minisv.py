@@ -16,6 +16,7 @@ from .trio_parent_placement import (
     project_sequence,
     unique_reads,
 )
+from .trio_phase_tags import phase_pair
 
 
 def indexed_fasta(path):
@@ -64,9 +65,9 @@ def spanning_reads(bam, chrom, left, right, *, junction=None):
         if junction is not None:
             inner = query_interval(read, *junction, 0)
             row["junction"] = project_sequence(read, inner) if inner else ""
-            for tag in ("HP", "PS"):
-                if read.has_tag(tag):
-                    row[tag] = read.get_tag(tag)
+            pair = phase_pair(read)
+            if pair:
+                row["HP"], row["PS"] = pair
         rows.append(row)
     return rows
 

@@ -5,6 +5,7 @@ import edlib
 import pysam
 
 from .trio_locus import query_interval
+from .trio_repeat_alleles import molecule_id
 
 FLANK = 200
 JUNCTION_FLANK = 50
@@ -189,15 +190,31 @@ def check_parent_placements(result, bams, fasta, rate, full_reads, backgrounds):
     event = start, end, inserted
     support = result["flank_recheck"]
     child_names = set(support["C"]["alt_names" if end > start else "specific_names"])
+    # Also applies to precomputed C3. Keep the original observations for
+    # vetoes, but never allow aliases to establish independent depth.
+    for rows in full_reads.values():
+        if len({molecule_id(r["name"]) for r in rows}) != len(rows):
+            result["audit_flags"].append("NONINDEPENDENT_MOLECULES")
+            break
     child_reads = unique_reads(bams["C"], chrom, left, right)
     children = [r for name, r in child_reads.items() if name in child_names]
     for role in "FM":
-        reads = unique_reads(bams[role], chrom, left, right)
+        issues = {}
+        with pysam.AlignmentFile(bams[role], "rb", require_index=True) as src:
+            reads = unique_spanning(
+                src.fetch(chrom, left, right), left, right, unresolved=issues
+            )
         names = {r["name"] for r in full_reads[role]}
         targets = set(support[role]["target_names"])
         audit = _audit_one(
             reads, names, targets, children, fasta, event, rate, backgrounds
         )
+        if issues:
+            audit["unresolved_names"] = sorted(
+                set(audit["unresolved_names"]) | issues.keys()
+            )
+            if audit["status"] == "NEGATIVE":
+                audit["status"] = "INCONCLUSIVE"
         result["parent_placement_check"][role] = audit
         flags = result["audit_flags"]
         if audit["shifted_names"]:

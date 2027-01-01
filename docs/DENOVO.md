@@ -93,3 +93,22 @@ python -m pytest -q tests/test_trio_pipeline.py tests/test_denovo_cli.py tests/t
 
 The example emits one 50 bp parent-relative insertion. The integration
 tests also realign synthetic reads with minimap2 at 30, 50 and 60 bp.
+
+### Independent evidence in family review
+
+These checks also run with the optional assembly checks disabled.
+
+* One alignment supplies at most one unambiguous HP/PS pair. A duplicated
+  tag cannot supply a missing haplotype. The two-molecule threshold per
+  parental haplotype in both windows still applies to unresolved-origin
+  promotion only.
+* C3 expects biallelic indels with a single nonzero integer `SVLEN` and
+  distinct INFO keys. It excludes MAPQ 255 and competing spanning primary
+  alignments of the same PacBio molecule, even when a CCS/subread alias is
+  missing from the caller list or below the quality cutoff. Internal soft
+  clips, hard clips and alignments extending past the contig cannot vote.
+* In local and C3-only review, `NONINDEPENDENT_MOLECULES` prevents aliases
+  from establishing independent depth. Child support in the local tier
+  check must include both strands and agree with the distinct molecule
+  names. A missing parental sequence or duplicate primary in the short
+  junction check leaves an unresolved observation.
