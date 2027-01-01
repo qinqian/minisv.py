@@ -81,6 +81,36 @@ preserve the evidence for special review routes. `summary.json` counts
 reviewed records, not benchmark loci. `provenance.json` records the manifest
 and module hashes.
 
+## Optional site view
+
+For one completed family run, group high-confidence INS and DEL records
+for display. Use the same indexed FASTA as the review and a new output path.
+
+```bash
+python -m minisv.trio_site_report results/run1/all_reviewed.jsonl ref.fa sites.jsonl --dataset run1
+```
+
+The command leaves the original tiers, support counts and exports unchanged.
+Each eligible input appears once in `source_records`. The output contains
+the same sensitive sequences and read names as the input.
+
+Records must agree on family, child, contig, exact start and direction.
+A pair needs at least three shared independent child molecules. Local calls
+must share a TR interval, child model, sequence and molecule set. Reference
+insertions need matching 200 bp flanks and equal molecule sets within that
+branch. A cross-branch link needs more than half of the smaller set in common.
+For pairs involving a reference insertion, the edit distance on a common
+reference span must be at most 8% of the smaller change. Reference deletions
+stay separate. If a connected group lacks even one pairwise link, all its
+members stay separate with `AMBIGUOUS_LINK`.
+
+Only local alternatives can span both 30–49 bp and 50–50,000 bp bands.
+`representative_by_band` gives one record ID per band in stable order
+(basis, absolute length, event ID). Records outside those bands stay separate.
+A representative selects a display row only. Inspect `source_records` for
+all alternatives and use `origin_ambiguous` and `length_ambiguous` for local
+uncertainty. Site IDs depend on the dataset label and group membership.
+
 ## Synthetic indexed example
 
 From a source checkout with the package installed:
