@@ -140,3 +140,38 @@ See `parent_placement_check` for `equivalent_matches` and the zero-based
 cut coordinates. An equivalent range that reaches the edge of the
 200 bp template remains unresolved. Passing C3 alone cannot grant high
 confidence.
+
+### Optional parent-path check for reference insertions
+
+Only ordinary autosomal reference insertions of at least 50 bp held
+solely for unresolved parental paths at rate 0.08 are eligible. Linked
+or overlapping local events block a retry. This check is independent of
+`c3_equivalence`. Omit `multipath_catalog` to leave it disabled.
+
+From a source checkout with MiniSV installed and a C++17 compiler, build
+a catalog on the same uncompressed FASTA used for review. Supply one or
+more candidate VCFs or previous `c3_audit.json` files.
+
+```sh
+c++ -O3 -std=c++17 scripts/count_anchors.cpp -o count-anchors
+python scripts/build_anchors.py --counter ./count-anchors ref.fa anchors.json calls.vcf.gz
+```
+
+Set `multipath_catalog` to the absolute path of the new JSON file. The
+counter scans both orientations of the entire reference for candidate
+31-mers. Rebuild after changing the FASTA, its index or the set of sites.
+Use a new output path. The review checks the FASTA path, size, modification
+time and SHA-256 digests of the FASTA, FAI and counts. Older experimental
+catalogs without these digests must be rebuilt. Use trusted inputs.
+
+For an ambiguous parent the 1 kb core on each side must agree across
+paths. Two different 6 kb flanking paths need separate sequence markers
+and support in one phase set. Each haplotype needs three molecules and
+both orientations, with at least ten across the pair. Marker offsets
+must agree within 2% of the distance from the cut. The original insertion
+review runs again on the selected PAF rows. A shared sibling insertion,
+a matching parental junction at any equivalent cut or an inconclusive
+junction check prevents promotion. Three independent child molecules
+in both orientations must span both exact junctions on one background
+within a single C3 record. See `path_resolution` for the previous
+decision, phase evidence, selected source and matching molecule names.

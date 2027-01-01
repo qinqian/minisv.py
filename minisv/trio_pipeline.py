@@ -224,7 +224,18 @@ def review_c3_only(c3, config, children, rate, workers, out, local=()):
             linked = [
                 [e for e in local if e["chrom"] == call["chrom"]] for call in insertions
             ]
-            reviews = pool.map(review_f05, ins_jobs, linked)
+            if config.get("multipath_catalog"):
+                from .trio_multipath import family_insertions, review_mp
+
+                reviewer = partial(
+                    review_mp,
+                    catalog_path=config["multipath_catalog"],
+                    root=str(out / "phased_paths"),
+                    sites=family_insertions(insertions) if len(children) > 1 else None,
+                )
+            else:
+                reviewer = review_f05
+            reviews = pool.map(reviewer, ins_jobs, linked)
             reviewed.extend(_unique_insertions(insertions, reviews))
     _write_rows(out / "c3_only_reviewed.jsonl", reviewed)
     return reviewed
@@ -454,6 +465,19 @@ def validate(config, recompute_local=False, *, structural_only=False):
                 raise ValueError("candidate_vcfs must be a list")
         return
     paths = config.get("parent_haplotype_alignments")
+    if "multipath_catalog" in config:
+        from .trio_anchors import load_catalog
+        from .trio_repeat_alleles import Hold
+
+        catalog = config["multipath_catalog"]
+        if not isinstance(catalog, str) or not catalog or not Path(catalog).is_file():
+            raise ValueError("multipath_catalog requires a readable file path")
+        try:
+            load_catalog(catalog, config["reference"])
+        except Hold as exc:
+            raise ValueError(f"multipath_catalog {catalog}: {exc}") from exc
+        if not paths:
+            raise ValueError("multipath_catalog requires parental haplotype alignments")
     if paths:
         if set(paths) != {"F0", "F1", "M0", "M1"}:
             raise ValueError("Expected F0, F1, M0, M1 parental paths")
