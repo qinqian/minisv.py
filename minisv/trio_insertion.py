@@ -53,6 +53,8 @@ def project_target(fields, position):
             length = (
                 int(token[1:]) if op == ":" else (1 if op == "*" else len(token) - 1)
             )
+            if not length:
+                return None
             if target <= position <= target + length:
                 points.append(query + position - target)
             target += length
@@ -74,9 +76,8 @@ def project_target(fields, position):
     return points[0] if points and len(set(points)) == 1 else None
 
 
-def _project_path(spec, chrom, left, right, anchor, reference_length):
-    """Require a single spanning primary alignment before projecting its boundaries."""
-    match = None
+def spanning_placements(spec, chrom, left, right):
+    """Yield the same spanning, high-quality primary PAF rows in all reviewers."""
     with open(spec["paf"]) as source:
         for number, line in enumerate(source, 1):
             if not line.strip() or line.startswith("#"):
@@ -84,26 +85,43 @@ def _project_path(spec, chrom, left, right, anchor, reference_length):
             f = line.rstrip().split("\t")
             if len(f) < 12:
                 raise ValueError(f"{spec['paf']}:{number}: incomplete PAF record")
-            if (
-                f[5] != chrom
-                or int(f[7]) > left
-                or int(f[8]) < right
-                or "tp:A:S" in f[12:]
-                or not 20 <= int(f[11]) < 255
-            ):
+            if f[5] != chrom:
                 continue
-            if match is not None:
-                return None
-            match = f
-    if match is None:
-        return None
-    f = match
-    if (
-        f[4] not in ("+", "-")
-        or not 0 <= int(f[2]) < int(f[3]) <= int(f[1])
-        or not 0 <= int(f[7]) < int(f[8]) <= int(f[6])
-        or (reference_length is not None and int(f[6]) != reference_length)
-    ):
+            kinds = [t for t in f[12:] if t.startswith("tp:")]
+            if len(kinds) > 1:
+                raise ValueError(f"{spec['paf']}:{number}: duplicate PAF tp tag")
+            if kinds in (["tp:A:S"], ["tp:A:i"]):
+                continue
+            try:
+                if int(f[7]) <= left and int(f[8]) >= right and 20 <= int(f[11]) < 255:
+                    for i in (1, 2, 3, 6):
+                        int(f[i])
+                    yield f
+            except ValueError as exc:
+                raise ValueError(
+                    f"{spec['paf']}:{number}: invalid PAF coordinates or MAPQ"
+                ) from exc
+
+
+def single_placement(spec, chrom, left, right):
+    rows = spanning_placements(spec, chrom, left, right)
+    match = next(rows, None)
+    return match if next(rows, None) is None else None
+
+
+def valid_projection(f, reference_length):
+    return (
+        f[4] in ("+", "-")
+        and 0 <= int(f[2]) < int(f[3]) <= int(f[1])
+        and 0 <= int(f[7]) < int(f[8]) <= int(f[6])
+        and (reference_length is None or int(f[6]) == reference_length)
+    )
+
+
+def _project_path(spec, chrom, left, right, anchor, reference_length):
+    """Require a single spanning primary alignment before projecting its boundaries."""
+    f = single_placement(spec, chrom, left, right)
+    if f is None or not valid_projection(f, reference_length):
         return None
     bounds = [project_target(f, p) for p in (left, right, anchor)]
     if None in bounds:

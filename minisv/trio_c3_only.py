@@ -195,7 +195,7 @@ def _distinct_child_evidence(alt_reads, alt, other):
     return unique
 
 
-def review_deletion(job):
+def review_deletion(job, *, equivalent_junctions=False):
     """Compare one exact C3 interval to reference and deletion templates."""
     calls, reference, bams, rate, family_id = job
     calls = list(calls)
@@ -359,6 +359,10 @@ def review_deletion(job):
         flags.append("SINGLE_STRAND_SUPPORT")
     if chrom.removeprefix("chr") not in {str(i) for i in range(1, 23)}:
         flags.append("PLOIDY_NOT_VALIDATED")
+    if not flags and equivalent_junctions:
+        from .trio_equivalence import check_equivalent_parents
+
+        check_equivalent_parents(result, reference, bams, rate)
     result["audit_flags"] = sorted(set(flags))
     if not flags:
         result["tier"] = "HIGH_CONFIDENCE_CANDIDATE"

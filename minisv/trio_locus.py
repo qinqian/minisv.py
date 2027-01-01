@@ -121,10 +121,19 @@ def filter_locus(
     max_diff=50,
     ratio=0.6,
     paf=None,
+    equivalence=None,
 ):
     inputs = [vcf, gsv, *bam_input_paths(bam)]
     if paf:
         inputs.append(paf)
+    if equivalence is not None:
+        reference = equivalence["reference"]
+        inputs.extend([reference, str(reference) + ".fai", str(reference) + ".gzi"])
+        for spec in (equivalence.get("parent_haplotype_alignments") or {}).values():
+            fasta = spec["fasta"]
+            inputs.extend(
+                [fasta, str(fasta) + ".fai", str(fasta) + ".gzi", spec["paf"]]
+            )
     validate_output_paths(inputs, [output, audit])
     for key, value, lower in (
         ("min_count", min_count, 1),
@@ -136,6 +145,11 @@ def filter_locus(
             raise ValueError(f"{key} must be an integer >= {lower}")
     if min_mapq >= 255 or isinstance(ratio, bool) or not 0 < ratio <= 1:
         raise ValueError("Expected MAPQ < 255 and 0 < ratio <= 1")
+    proof = None
+    if equivalence is not None:
+        from .trio_equivalence import Equivalence
+
+        proof = Equivalence(equivalence, gsv)
     evidence = parse_msvasm_withtype(gsv)
     aligned = set(evidence)
     if paf:
@@ -159,7 +173,8 @@ def filter_locus(
                 "projectable_reads",
                 "matching_reads",
                 "matching_read_names",
-            ],
+            ]
+            + (["route", "original_matches", "sequence_check"] if proof else []),
         )
         writer.writeheader()
         for line in source:
@@ -187,6 +202,7 @@ def filter_locus(
             names = read_names(info)
             typ = info.get("SVTYPE", "")
             intervals = defaultdict(list)
+            observed = {}
             supported = set()
             status = (
                 "UNKNOWN_MISSING_CONTIG"
@@ -217,11 +233,14 @@ def filter_locus(
                     multiplicity[molecule_id(name)] += 1
                     if name in names and min_mapq <= read.mapping_quality < 255:
                         intervals[name].append(region)
+                        if proof and typ == "DEL":
+                            observed[name] = read
                 intervals = {
                     n: v
                     for n, v in intervals.items()
                     if multiplicity[molecule_id(n)] == 1
                 }
+                observed = {n: r for n, r in observed.items() if n in intervals}
                 flag = simple_type(typ, fields[0], fields[0])
                 length = int(info["SVLEN"])
                 for name, regions in intervals.items():
@@ -245,9 +264,49 @@ def filter_locus(
                 )
             if fields[6] not in (".", "PASS"):
                 status = "EXCLUDED_INPUT_FILTER"
+            details = {}
+            if proof:
+                route, checks, previous = "legacy", "", len(supported)
+                guarded = status == "PASS_LOCUS_EVIDENCE" and proof.needs_check(
+                    fields,
+                    info,
+                    supported,
+                    intervals,
+                    min_count,
+                    flank,
+                    max_diff,
+                    ratio,
+                )
+                if guarded or (
+                    status == "FAIL_INSUFFICIENT_LOCUS_EVIDENCE" and typ == "DEL"
+                ):
+                    extra, checks = proof.prove(
+                        fields,
+                        info,
+                        [
+                            r
+                            for name, r in observed.items()
+                            if len(intervals[name]) == 1
+                        ],
+                        min_count,
+                        flank,
+                        max_diff,
+                        ratio,
+                    )
+                    if extra:
+                        supported = extra
+                        status = "PASS_LOCUS_EVIDENCE"
+                        route = "VERIFIED_LEGACY" if guarded else "EXACT_JUNCTION"
+                    elif guarded:
+                        supported = set()
+                        status, route = "FAIL_UNVERIFIED_JUNCTION", "SEQUENCE_HOLD"
+                details = dict(
+                    route=route, original_matches=previous, sequence_check=checks
+                )
             writer.writerow(
                 dict(
                     id=fields[2],
+                    **details,
                     status=status,
                     requested_reads=len(names),
                     projectable_reads=sum(len(v) == 1 for v in intervals.values()),

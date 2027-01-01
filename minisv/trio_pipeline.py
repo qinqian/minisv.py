@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import time
 from collections import Counter
+from functools import partial
 from pathlib import Path
 
 import pysam
@@ -195,7 +196,10 @@ def review_c3_only(c3, config, children, rate, workers, out, local=()):
         for (sample, _chrom, _pos, _length), calls in groups.items()
     ]
     with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as pool:
-        reviewed = list(pool.map(review_deletion, jobs))
+        deletion_reviewer = partial(
+            review_deletion, equivalent_junctions=config.get("c3_equivalence") is True
+        )
+        reviewed = list(pool.map(deletion_reviewer, jobs))
         if any(r["type"] == "INS" for r in c3):
             insertions = [
                 r
@@ -333,6 +337,7 @@ def _align_c3(child, config, out, threads, vcf):
         str(out / "locus_C3.audit.tsv"),
         min_count=3,
         paf=paf,
+        equivalence=config if config.get("c3_equivalence") is True else None,
     )
     return str(selected)
 
@@ -402,6 +407,8 @@ def _candidates(child):
 
 def validate(config, recompute_local=False, *, structural_only=False):
     """Validate the same inputs for check and run, before starting any alignment."""
+    if not isinstance(config.get("c3_equivalence", False), bool):
+        raise ValueError("c3_equivalence must be a boolean")
     minimum = config.get("minimum_variant_length", 50)
     if isinstance(minimum, bool) or not isinstance(minimum, int) or minimum < 30:
         raise ValueError("minimum_variant_length must be an integer >= 30")
@@ -496,6 +503,8 @@ def validate(config, recompute_local=False, *, structural_only=False):
             continue
         if not _candidates(child):
             raise ValueError("C3 VCF or candidate VCF is required")
+        if config.get("c3_equivalence") and not paths:
+            raise ValueError("c3_equivalence requires parental haplotype alignments")
         if not child.get("parent_paf"):
             if child.get("parent_gsv"):
                 raise ValueError("parent_gsv requires its matching parent_paf")
@@ -517,6 +526,13 @@ def validate(config, recompute_local=False, *, structural_only=False):
                 raise ValueError("Four parental haplotype FASTAs required")
             for path in haps:
                 _file(path)
+            if config.get("c3_equivalence") and any(
+                not Path(path).samefile(paths[key]["fasta"])
+                for path, key in zip(haps, ("F0", "F1", "M0", "M1"), strict=True)
+            ):
+                raise ValueError(
+                    "c3_equivalence requires the same ordered parental FASTAs"
+                )
             if not shutil.which(config.get("minimap2", "minimap2")):
                 raise ValueError("minimap2 executable not found")
 

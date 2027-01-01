@@ -112,3 +112,31 @@ These checks also run with the optional assembly checks disabled.
   check must include both strands and agree with the distinct molecule
   names. A missing parental sequence or duplicate primary in the short
   junction check leaves an unresolved observation.
+
+### Optional C3 deletion check
+
+Set `"c3_equivalence": true` in the family manifest. The default is false.
+For fresh C3, provide `parent_haplotype_alignments` for F0, F1, M0 and M1.
+Use indexed FASTAs and primary PAF alignments to the same reference with
+a single `cs:Z` tag. When generating alignments, list the same FASTAs in
+`parent_assemblies` in that order. The child-to-parent GSV must identify
+the parental contig and give the homologous sequence and query offsets.
+
+For ordinary autosomal reference deletions of at least 30 bp, both
+breakpoint representations must produce the same sequence on the
+reference and the projected parental contig. The projection must agree
+at both outer anchors and at both ends of the ambiguous interval.
+Verification needs at least three independent child molecules, both
+strands and 200 bp anchors. The configured minimum count still applies.
+A prior pass that depends on unresolved long homology can be held.
+Inspect `route`, `original_matches` and `sequence_check` in
+`locus_C3.audit.tsv`. The VCF preserves the original caller fields.
+
+A supplied `c3_vcf` skips generation and cannot recover missing calls.
+The final deletion reviewer still checks equivalent parental junctions
+when this option is on. Before assigning high confidence it checks the
+50 bp and 200 bp windows at alternative cuts. Matches are vetoes only.
+See `parent_placement_check` for `equivalent_matches` and the zero-based
+cut coordinates. An equivalent range that reaches the edge of the
+200 bp template remains unresolved. Passing C3 alone cannot grant high
+confidence.
