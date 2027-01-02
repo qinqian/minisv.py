@@ -221,19 +221,28 @@ def compare_locus(directory, child, chrom, start, end, trid, father, mother):
     validate_family(child, father, mother)
     if not chrom or not trid or start < 1 or end <= start:
         raise ValueError("Expected an anchored, nonempty catalog interval")
-    directory = Path(directory)
-    family = {
-        role: load_alleles(
-            directory / f"{s}.sorted.vcf.gz",
-            s,
-            chrom,
-            start,
-            end,
-            trid,
-            parent=role in ("F", "M"),
-        )
-        for role, s in [("F", father), ("M", mother), ("C", child)]
-    }
+    from .trio_tr_vcf import NativeLocus
+
+    names = [("F", father), ("M", mother), ("C", child)]
+    native = isinstance(directory, NativeLocus)
+    if not native:
+        directory = Path(directory)
+    family = (
+        directory.family(names, chrom, start, end, trid)
+        if native
+        else {
+            role: load_alleles(
+                directory / f"{s}.sorted.vcf.gz",
+                s,
+                chrom,
+                start,
+                end,
+                trid,
+                parent=role in ("F", "M"),
+            )
+            for role, s in names
+        }
+    )
     if len({item["reference"] for item in family.values()}) != 1:
         raise ValueError("Trio VCF reference alleles disagree")
     models = {}
@@ -274,17 +283,22 @@ def compare_locus(directory, child, chrom, start, end, trid, father, mother):
                         )
                     )
     transmissions.sort(key=lambda x: x["total_edit_distance"])
-    reads = {
-        role: read_evidence(
-            directory / f'{s["sample"]}.spanning.sorted.bam',
-            chrom,
-            start,
-            end,
-            trid,
-            models,
-        )
-        for role, s in family.items()
-    }
+    # Native models use full BAM evidence in the family workflow.
+    reads = (
+        {role: [] for role in family}
+        if native
+        else {
+            role: read_evidence(
+                directory / f'{s["sample"]}.spanning.sorted.bam',
+                chrom,
+                start,
+                end,
+                trid,
+                models,
+            )
+            for role, s in family.items()
+        }
+    )
     return dict(
         child=child,
         trid=trid,

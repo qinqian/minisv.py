@@ -1,4 +1,5 @@
 """One-entry workflow from prepared family inputs to reviewed DNM candidates."""
+
 import concurrent.futures
 import gzip
 import hashlib
@@ -22,6 +23,7 @@ from .trio_origin_review import ROUTE
 from .trio_prepare import prepare_candidates
 from .trio_repeat_review import review_f05
 from .trio_review import assign_tiers, review
+from .trio_tr_vcf import allele_source, read_native
 from .trio_types import partition_for_review
 from .trio_vcf import (
     decode_info_value,
@@ -237,7 +239,12 @@ def review_c3_only(c3, config, children, rate, workers, out, local=()):
             else:
                 reviewer = review_f05
             reviews = pool.map(reviewer, ins_jobs, linked)
-            reviewed.extend(_unique_insertions(insertions, reviews))
+            unique = list(_unique_insertions(insertions, reviews))
+            if config.get("supplemental_review"):
+                from .trio_supplement import supplement_insertions
+
+                unique = supplement_insertions(unique, ins_jobs, pool)
+            reviewed.extend(unique)
     _write_rows(out / "c3_only_reviewed.jsonl", reviewed)
     return reviewed
 
@@ -468,11 +475,50 @@ def _file(path):
 
 
 def _candidates(child):
-    return any(child.get(k) for k in ("candidate_vcf", "candidate_vcfs", "trgt_signal"))
+    return any(
+        child.get(k)
+        for k in ("candidate_vcf", "candidate_vcfs", "trgt_signal", "native_vcf")
+    )
+
+
+def _native_inputs(config, child):
+    if "native_v41_directory" in child or "_native_events" in child:
+        raise ValueError("Use native_vcf for native TR input")
+    if "native_vcf" not in child:
+        return child
+    path = child["native_vcf"]
+    if not isinstance(path, str) or not path or not Path(path).is_file():
+        raise ValueError(f"Missing native_vcf for {child['sample']}")
+    if config.get("trgt_directory") or any(
+        k in child for k in ("candidate_vcf", "trgt_signal", "local_directory")
+    ):
+        raise ValueError(
+            "native_vcf replaces candidate_vcf, TRGT and cached local models"
+        )
+    for other in child.get("candidate_vcfs", []):
+        if Path(path).samefile(other) or any(
+            info.get("TRID") for _, info in read_records(other)
+        ):
+            raise ValueError("native_vcf requires separate non-TR candidate_vcfs")
+    from .trio_tr_consensus import consensus_engine
+
+    parents = (config["father"]["sample"], config["mother"]["sample"])
+    events = read_native(path, config["reference"], child["sample"], parents)
+    consensus_engine()
+    return dict(child, candidate_vcf=path, _native_events=events)
 
 
 def validate(config, recompute_local=False, *, structural_only=False):
     """Validate the same inputs for check and run, before starting any alignment."""
+    if not isinstance(config.get("supplemental_review", False), bool):
+        raise ValueError("supplemental_review must be a boolean")
+    if config.get("supplemental_review") and not structural_only:
+        if config.get("minimum_variant_length") != 30 or not all(
+            child.get("native_vcf") for child in config["children"]
+        ):
+            raise ValueError(
+                "supplemental_review requires native VCFs and a 30 bp minimum"
+            )
     if not isinstance(config.get("c3_equivalence", False), bool):
         raise ValueError("c3_equivalence must be a boolean")
     minimum = config.get("minimum_variant_length", 50)
@@ -543,9 +589,11 @@ def validate(config, recompute_local=False, *, structural_only=False):
     for child in config["children"]:
         if not isinstance(child.get("candidate_vcfs", []), list):
             raise ValueError("candidate_vcfs must be a list")
+        child = _native_inputs(config, child)
         cached = child.get("local_directory") and not recompute_local
         if recompute_local and not (
-            _candidates(child) and config.get("trgt_directory")
+            _candidates(child)
+            and (config.get("trgt_directory") or child.get("native_vcf"))
         ):
             raise ValueError(
                 "Recomputing local evidence requires candidates and trgt_directory"
@@ -622,20 +670,32 @@ def _prepare_family(config, out, workers, recompute):
     caches = {}
     children = {}
     for entry in config["children"]:
-        child = dict(entry)
+        child = _native_inputs(config, dict(entry))
         sample = child["sample"]
         children[sample] = child
         folder = out / "children" / sample
         folder.mkdir(parents=True)
         cached = child.get("local_directory") and not recompute
         if _candidates(child) and not (cached and child.get("c3_vcf")):
-            child["candidate_vcf"] = prepare_candidates(child, config, folder)
-            child.pop("candidate_vcfs", None)
+            # With precomputed C3 the other callers still supply structural
+            # records. Never re-interpret their raw records as native loci.
+            precomputed = child.get("native_vcf") and child.get("c3_vcf")
+            inputs = dict(child, candidate_vcfs=[]) if precomputed else child
+            child["candidate_vcf"] = prepare_candidates(inputs, config, folder)
+            if not precomputed:
+                child.pop("candidate_vcfs", None)
         bams = family_bams(config, child)
         if cached:
             local = Path(child["local_directory"])
             for path in sorted(local.glob("*.json")):
                 data = json.loads(path.read_text())
+                if any(
+                    s.get("provider") == "native_v41"
+                    for s in data.get("family", {}).values()
+                ):
+                    raise ValueError(
+                        "Native evidence requires native_vcf and fresh family reads"
+                    )
                 trid = file_component(data["trid"])
                 if (sample, trid) in caches or data["child"] != sample:
                     raise ValueError(f"Cached locus mismatch: {path}")
@@ -669,14 +729,14 @@ def _prepare_family(config, out, workers, recompute):
                         raise ValueError(f"Inconsistent intervals for {trid}")
             if not loci:
                 empty.append(sample)
-            elif not config.get("trgt_directory"):
+            elif not (config.get("trgt_directory") or child.get("native_vcf")):
                 raise ValueError("Catalog loci require trgt_directory or a local cache")
             for trid, coords in loci.items():
                 path = local / f"{trid}.json"
                 caches[sample, trid] = path
                 jobs.append(
                     (
-                        config["trgt_directory"],
+                        allele_source(config, child, trid),
                         sample,
                         config["father"]["sample"],
                         config["mother"]["sample"],
@@ -697,7 +757,11 @@ def _prepare_family(config, out, workers, recompute):
         folder.mkdir()
         selected = run_c3(child, config, folder, workers)
         paths = [p for (s, _), p in caches.items() if s == sample]
-        retry_ref = config["reference"] if config.get("multipath_catalog") else None
+        retry_ref = (
+            config["reference"]
+            if config.get("multipath_catalog") or config.get("supplemental_review")
+            else None
+        )
         c3.extend(c3_events(sample, selected, paths, retry_reference=retry_ref))
     (out / "c3_audit.json").write_text(json.dumps(c3))
     fm = dict(samples=samples, c3_audit=str(out / "c3_audit.json"))
@@ -744,7 +808,7 @@ def _review_family(config, out, workers, rate, recompute):
             config["reference"],
             family_bams(config, children[key[0]]),
             rate,
-            config.get("trgt_directory"),
+            allele_source(config, children[key[0]], key[1]),
         )
         for key, events in grouped.items()
     ]
@@ -782,6 +846,10 @@ def _review_family(config, out, workers, rate, recompute):
         else:
             linked.append(dict(event, evidence=fresh["evidence"]))
     refs = review_c3_only(c3, config, children, rate, workers, out, linked)
+    if config.get("supplemental_review"):
+        from .trio_supplement import reassess
+
+        reviewed = reassess(reviewed, local, caches, config["reference"], c3, workers)
     reviewed.extend(refs)
     return (
         reviewed,
@@ -817,6 +885,8 @@ def run(manifest, output, workers=16, rate=0.08, recompute_local=False):
         raise ValueError("Invalid rate/workers")
     config = json.loads(Path(manifest).read_text())
     validate(config, recompute_local)
+    if config.get("supplemental_review") and rate != 0.08:
+        raise ValueError("supplemental_review requires error rate 0.08")
     out = Path(output)
     out.mkdir(parents=True, exist_ok=False)
     state(out, "PREPARING")
@@ -890,6 +960,23 @@ def run(manifest, output, workers=16, rate=0.08, recompute_local=False):
                 for p in Path(__file__).parent.glob("trio_*.py")
             },
         )
+        native = [c for c in config["children"] if "native_vcf" in c]
+        if native:
+            from importlib.metadata import version
+
+            from .trio_tr_consensus import consensus_engine
+
+            provenance["native_tr"] = dict(
+                caller="V5.2-A",
+                extension=version("minisv-poa"),
+                backend=consensus_engine().backend,
+                vcf_sha256={
+                    c["sample"]: hashlib.sha256(
+                        Path(c["native_vcf"]).read_bytes()
+                    ).hexdigest()
+                    for c in native
+                },
+            )
         (out / "provenance.json").write_text(json.dumps(provenance, indent=2))
         with staged_outputs(*(out / f for f in TIER_FILES.values())) as files:
             for tier, path in zip(TIER_FILES, files):

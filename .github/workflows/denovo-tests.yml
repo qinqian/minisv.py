@@ -24,6 +24,8 @@ jobs:
           docs/DENOVO_FEATURES.md .github/scripts/check_regressions.py
           docs/DENOVO.md minisv/denovo_cli.py minisv/__main__.py
           scripts/build_anchors.py scripts/count_anchors.cpp
+          native_tr/setup.py native_tr/*.pyx native_tr/backend.hpp
+          native_tr/minisv_poa/__init__.py native_tr/check_engine.py
           docs/STRUCTURAL.md tests/test_sv_type_retention.py
           tests/test_denovo_cli.py tests/test_minimum_variant_length.py
   unit:
@@ -36,6 +38,8 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install . pytest==8.3.5
+      - name: Test native TR input without the optional extension
+        run: python -m pytest -q tests/test_trio_native.py
       - name: Install minimap2 for fresh C3 alignments
         run: |
           curl -fsSL --retry 3 https://github.com/lh3/minimap2/releases/download/v2.31/minimap2-2.31_x64-linux.tar.bz2 -o /tmp/mm2.tar.bz2
@@ -84,3 +88,19 @@ jobs:
         with:
           name: regression-reports
           path: regression-reports/*.xml
+  native-tr:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and exercise the optional native TR wheel
+        run: |
+          export MINIPOA_ARCHIVE="$RUNNER_TEMP/minipoa-v1.4.3.tar.gz"
+          curl -fsSL --retry 3 https://codeload.github.com/NCl3-lhd/minipoa/tar.gz/refs/tags/v1.4.3 -o "$MINIPOA_ARCHIVE"
+          python -m pip install . ./native_tr pytest==8.3.5
+          python -P native_tr/check_engine.py
+          cp -r tests "$RUNNER_TEMP/tests"
+          cd "$RUNNER_TEMP"
+          python -m pytest -q tests/test_trio_native.py

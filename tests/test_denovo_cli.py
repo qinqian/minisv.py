@@ -13,6 +13,7 @@ def test_public_commands_and_identity():
         "init",
         "check",
         "prepare-phase",
+        "prepare-native",
         "run",
         "export",
         "structural",

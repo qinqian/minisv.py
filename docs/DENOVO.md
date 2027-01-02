@@ -5,6 +5,8 @@ workflow uses prepared caller, assembly and trio sequencing data. For the
 allele models, read thresholds and promotion rules, see
 [Evidence and interpretation](DENOVO_FEATURES.md#evidence-and-interpretation).
 
+For reads-only TR genotyping see [Native TR input](#native-tr-input).
+
 ```bash
 minisv denovo init --father dad --mother mom --child kid --child sib -o family.json
 # Replace template paths with the input paths; remove unused optional inputs.
@@ -12,6 +14,82 @@ minisv denovo check -m family.json
 minisv denovo run -m family.json -o results/run1 --workers 16 --error-rate 0.08
 minisv denovo export -i results/run1/all_reviewed.jsonl -o results/run1/events.tsv
 ```
+
+## Native TR input
+
+Install the [optional consensus wheel](../native_tr/README.md) for native
+genotyping. The default TRGT workflow has no dependency on this wheel.
+For each child, prepare a plain candidate VCF from the same reference and
+indexed trio BAMs used for family review. Use the final phase-tagged BAMs
+when available. The upstream TR path does not read parental assemblies.
+Existing C3 and parental review inputs still apply downstream.
+
+Start with a family manifest containing the reference, father, mother and
+children with their sample and BAM fields. For each native child add
+`"native_vcf": "kid.native.vcf"`, using that child's own output path.
+Remove `candidate_vcf`, `local_directory`, `trgt_signal` and the family
+`trgt_directory`. Use `candidate_vcfs` for additional non-TR caller files.
+Keep any precomputed `c3_vcf` and its matching original structural inputs.
+If you have no precomputed C3, supply the ordinary parent alignment or
+assembly inputs described below.
+
+For a native family you can enable `"supplemental_review": true` in the final
+manifest. This is off by default. Supply a native VCF for every child, set
+`minimum_variant_length` to 30, and run with error rate 0.08 and both strict
+policies. Include all siblings in the family manifest.
+
+* An otherwise unresolved 50–50,000 bp reference insertion with only a
+  parental coverage flag can pass after two additional window geometries
+  independently satisfy the same reviewer. The windows can share reads.
+  Each parent needs at least ten distinct spanning molecules and two
+  distinguishable paths supported by disjoint sets of at least three
+  molecules each. The insertion, junction checks and other vetoes stay fixed.
+* For a high-confidence local allele, each flank must identify the same
+  unique transmission against every competing path. Each comparison needs
+  two or more linked SNPs at least 50 bp apart on each side, with both
+  strands represented. The other child allele must match its parent exactly.
+  A length change must pass raw-read and family review again. A direction
+  conflict, a shared sibling allele or inconclusive evidence keeps the
+  original calls. There is no promotion of rejected local calls.
+
+Changed records carry `supplemental_review.rule`, `original_records` and
+either the passing windows or the selected path and marker positions.
+Use the outer record for counts. The original discovery files keep the
+initial IDs and lengths. A length correction can cross the 50 bp boundary.
+
+Supply a BED file of callable, non-complex autosomal TR intervals. Use
+unique zero-based, half-open intervals with an upstream anchor, matching
+the FASTA and BAM contigs. The first three columns are required. The
+caller does not generate an exclusion mask. The current implementation
+fetches indexed BAM windows per locus. The preparation command scans
+only the supplied intervals, requires an unused .vcf path and publishes
+after validation. The family command processes all children together.
+
+```sh
+minisv denovo prepare-native -m family.json --child kid --catalog callable.bed -o kid.native.vcf
+minisv denovo check -m family.json
+minisv denovo run -m family.json -o run-native --workers 4 --error-rate 0.08
+minisv denovo export -i run-native/all_reviewed.jsonl -o run-native/events.tsv
+```
+
+Candidate nomination starts at 30 bp. Family review defaults to 50 bp.
+Set `minimum_variant_length` to 30 explicitly to include 30–49 bp indels.
+The VCF is an internal, sites-only candidate format. POS is the first
+catalog base in one-based coordinates. END is POS for INS and the catalog
+end for DEL. TRID retains the full zero-based interval. SVLEN is the
+signed child minus parental length for a candidate hypothesis. Origin is
+unresolved. TR_ROUTE distinguishes adaptive and supplemental discovery.
+RNAMES contains separately percent-encoded supporting molecule names.
+The reader checks the generated schema, ordered trio identifiers, reference
+URI, contig lengths, REF, signed length, support and encoding. Preserve
+the generated header and identifiers. Regenerate older experimental
+files that lack the discovery route or trio binding.
+
+Native input always recomputes local models and uses full BAM evidence.
+It does not use TRGT-trimmed read diagnostics or an old native cache.
+The consensus model and transmission tests use the same family review
+and tier thresholds. Check the native backend and input digests in
+`provenance.json`. Use outputs only after status reaches COMPLETE.
 
 ## Optional: reuse parental phase tags
 

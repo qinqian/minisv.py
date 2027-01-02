@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=70", "wheel", "Cython>=3.1,<4"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "minisv-poa"
+version = "1.0.0"
+requires-python = ">=3.12"
+description = "Optional CPU-dispatched minipoa consensus engine for MiniSV"
+
+[tool.setuptools]
+packages = ["minisv_poa"]
+license-files = ["LICENSE.minipoa"]
