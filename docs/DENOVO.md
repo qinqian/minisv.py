@@ -13,6 +13,53 @@ minisv denovo run -m family.json -o results/run1 --workers 16 --error-rate 0.08
 minisv denovo export -i results/run1/all_reviewed.jsonl -o results/run1/events.tsv
 ```
 
+## Optional: reuse parental phase tags
+
+If a parent has an untagged alignment and a separately phased BAM of **the
+same reads from the same sample and reference**, prepare a new family manifest
+before running discovery. This command copies existing HP/PS observations
+without inferring haplotypes. For example, use the refined BAM produced by LongcallD
+with `--refine-aln`. Supply only the parent(s) that need tags.
+
+```bash
+minisv denovo prepare-phase -m family.json -o prepared \
+    --father-phased dad.refined.bam --mother-phased mom.refined.bam
+minisv denovo check -m prepared/family.json
+minisv denovo run -m prepared/family.json -o results/phased --workers 16
+```
+
+Use a new output directory, absolute input paths or the same working directory
+throughout, and candidate inputs plus an indexed TRGT directory. A cache-only
+manifest cannot be used. The new manifest keeps supplied C3 calls and drops
+local caches so both windows are evaluated on the new BAMs. For
+a paired comparison, use `--recompute-local` on the original run as well.
+
+Both BAMs must declare the parent in their read groups and agree on contig
+names, order and lengths (and reference checksums when present in both).
+Each alignment must have one valid `RG:Z` tag or belong to a single-group
+BAM if the tag is missing. A donor must carry exactly one integer HP (1 or 2)
+and one nonnegative integer PS. Multiple primary donors for a molecule
+leave it untagged.
+
+The two primary alignments must match in read name, read group, sequence,
+strand and reference span, with MAPQ 20–254 on both. The refined CIGAR may
+differ. Hard clips, internal soft clips, skipped reference segments,
+out-of-bounds spans, missing names and duplicate or QC-failed records
+are ineligible. The output keeps the original alignments.
+
+Preparation stops if a selected original BAM already contains HP or PS,
+if a usable donor has multiple original primary records, or if no tags
+transfer for a selected parent. A second original primary still counts
+at low MAPQ or under a CCS/subread alias of the same PacBio molecule.
+All selected parents must finish before the new directory is published. See
+`phase.json` for per-parent counts. Allow temporary disk space for a
+molecule index and the new indexed BAMs.
+
+The default workflow and confidence thresholds are unchanged. Transferred tags
+are not independent evidence of parental absence. Unresolved-origin promotion
+still requires two distinct compatible molecules per parental haplotype in
+each window within a common phase set for each parent.
+
 ## Inputs
 
 Use absolute paths, or run all commands from the same working directory.

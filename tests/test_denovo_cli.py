@@ -12,6 +12,7 @@ def test_public_commands_and_identity():
     assert set(cli.commands) == {
         "init",
         "check",
+        "prepare-phase",
         "run",
         "export",
         "structural",
