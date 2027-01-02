@@ -1,0 +1,38 @@
+--- a/include/mem_alloc_utils.h
++++ b/include/mem_alloc_utils.h
+@@ -0,0 +1,2 @@
++#include <algorithm>
++#include <stdexcept>
+@@ -24,7 +26,4 @@
+-    // int ret;
+-    if (buff == nullptr) {
+-      buff_size = buff_size >= size * 2 ? buff_size : size * 2;
+-      ::alloc_aligned(&buff, alignment, buff_size);
+-      // memset(buff, 0, size);
+-    }
+-    if (size > buff_size) {
++
++    constexpr size_t limit=3ULL<<30;
++    if (size > limit) throw std::runtime_error("minipoa DP buffer exceeds 3 GiB");
++    if (!buff || size > buff_size) {
+@@ -32,6 +31,2 @@
+-      // std::cerr << "*2\n";
+-      if (buff_size < 50LL * 1024 * 1024 * 1024) {
+-        buff_size *= 2; // 倍增
+-        buff_size = buff_size >= size ? buff_size : size;
+-      }
+-      else buff_size = size;
++      buff = nullptr;
++      buff_size = std::min(limit, std::max(size, buff_size*2));
+@@ -39 +33,0 @@
+-      // memset(buff, 0, size);
+--- a/src/align.cpp
++++ b/src/align.cpp
+@@ -0,0 +1 @@
++#include <stdexcept>
+@@ -377 +378 @@
+-      exit(0);
++    throw std::runtime_error("trace left band");
+@@ -534 +535 @@
+-    exit(1);
++    throw std::runtime_error("backtrack failed");
