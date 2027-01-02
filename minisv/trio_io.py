@@ -11,7 +11,13 @@ import pysam
 
 from .trio_locus import candidate_region
 from .trio_prepare import open_text
-from .trio_vcf import bam_input_paths, read_names, staged_outputs, validate_output_paths
+from .trio_vcf import (
+    bam_input_paths,
+    parse_info,
+    read_names,
+    staged_outputs,
+    validate_output_paths,
+)
 
 
 @contextlib.contextmanager
@@ -60,7 +66,7 @@ def _extract_reads(vcf, bam, output, summary, threads):
                 raise ValueError(f"{vcf}: malformed VCF row")
             if fields[6] not in ("PASS", "."):
                 continue
-            info = dict(x.split("=", 1) for x in fields[7].split(";") if "=" in x)
+            info = parse_info(fields[7], f"{vcf}: record {fields[2]}")
             names.update(read_names(info))
             start, end = candidate_region(fields, info)
             regions.setdefault(fields[0], []).append((max(0, start - 1000), end + 1000))

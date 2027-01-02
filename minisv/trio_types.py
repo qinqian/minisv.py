@@ -1,14 +1,14 @@
 """Type-aware candidate normalization and explicit pending structural review."""
 
 
-from .trio_vcf import staged_outputs, validate_output_paths
+from .trio_vcf import parse_info, staged_outputs, validate_output_paths
 
 
-def normalize_record(fields):
+def normalize_record(fields, *, source=None):
     fields = list(fields)
     if len(fields) < 8 or not fields[1].isdigit() or int(fields[1]) < 1:
         raise ValueError("Malformed VCF record or position")
-    info = dict(x.split("=", 1) for x in fields[7].split(";") if "=" in x)
+    info = parse_info(fields[7], f"{source or 'VCF'}: record {fields[2]}")
     if "," in fields[4]:
         raise ValueError("Expected a biallelic record")
     typ = info.get("SVTYPE", "").upper()
@@ -81,7 +81,9 @@ def _partition(source_path, destination, pending_path):
                 continue
             if not line.strip():
                 continue
-            fields, info, length, error = normalize_record(line.rstrip().split("\t"))
+            fields, info, length, error = normalize_record(
+                line.rstrip().split("\t"), source=source_path
+            )
             if fields[6] not in ("PASS", "."):
                 continue
             if error or info["SVTYPE"] not in ("INS", "DEL"):

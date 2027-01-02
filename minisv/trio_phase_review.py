@@ -14,6 +14,7 @@ from .trio_c3_only import spanning_reads, validate_trio
 from .trio_insertion import assembly_paths, phase_inputs
 from .trio_locus import query_interval
 from .trio_parent_placement import FLANK, project_sequence, unique_reads
+from .trio_phase_tags import phase_pair
 
 COVERAGE = "PARENT_ALLELE_COVERAGE_UNRESOLVED"
 
@@ -76,12 +77,10 @@ def phase_groups(bam, chrom, left, right, search=15000):
             continue
         row = dict(name=name, sequence=sequence, reverse=read.is_reverse)
         raw[name] = row
-        hp = read.get_tag("HP") if read.has_tag("HP") else None
-        ps = read.get_tag("PS") if read.has_tag("PS") else None
-        if not (
-            isinstance(hp, int) and hp in (1, 2) and isinstance(ps, int) and ps >= 0
-        ):
+        pair = phase_pair(read)
+        if pair is None:
             continue
+        hp, ps = pair
         groups[ps, hp].append(row)
         qualities = read.query_qualities
         if qualities is None:

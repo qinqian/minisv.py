@@ -15,6 +15,7 @@ from .trio_finalize import (
 )
 from .trio_local import full_read_evidence, validate_bams, validate_family
 from .trio_origin_review import FLAG, RATE, ROUTE, audit_origin, eligible, evidence_key
+from .trio_repeat_alleles import molecule_id
 
 
 def parent_allele_coverage(local, rate):
@@ -153,6 +154,14 @@ def _strict_review(local, events, reference, bams, rate):
                 ),
             )
         flags = list(event.get("audit_flags", []))
+        # Never let CCS/subread aliases in a window count as independent depth.
+        for window in (local["full_reads"], raw):
+            if not event.get("origin_ambiguous") and any(
+                len({molecule_id(r["name"]) for r in window[k]}) != len(window[k])
+                for k in "CFM"
+            ):
+                flags.append("NONINDEPENDENT_MOLECULES")
+                break
         initial = classify(
             local,
             key,
@@ -199,6 +208,31 @@ def _strict_review(local, events, reference, bams, rate):
             )
         )
     return output, raw
+
+
+def _independent_child_support(child):
+    """Cross-check cached totals before trusting the two-strand gate."""
+    names = child.get("specific_names")
+    strands = child.get("strands")
+    count = child.get("specific")
+    return (
+        isinstance(count, int)
+        and not isinstance(count, bool)
+        and count >= 3
+        and isinstance(child.get("depth"), int)
+        and child["depth"] >= count
+        and isinstance(names, list)
+        and len(names) == count
+        and all(isinstance(n, str) and n and n != "*" for n in names)
+        and len({molecule_id(n) for n in names}) == count
+        and isinstance(strands, dict)
+        and set(strands) == {"forward", "reverse"}
+        and all(
+            isinstance(n, int) and not isinstance(n, bool) and n > 0
+            for n in strands.values()
+        )
+        and sum(strands.values()) == count
+    )
 
 
 def assign_tiers(events, *, sibling_events=()):
@@ -253,8 +287,7 @@ def assign_tiers(events, *, sibling_events=()):
             and event.get("family_id")
             and event.get("event_id")
             and set(support) == set("CFM")
-            and support["C"].get("specific", 0) >= 3
-            and len(support["C"].get("strands", {})) >= 2
+            and _independent_child_support(support["C"])
             and all(
                 support[r].get("depth", 0) >= 10
                 and support[r].get("target") == 0
