@@ -76,9 +76,34 @@ def check_manifest(manifest):
     try:
         config = json.loads(manifest.read_text())
         validate(config)
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
         raise click.ClickException(str(error)) from error
     click.echo(json.dumps(dict(status="OK", children=len(config["children"]))))
+
+
+@cli.command("prepare-native")
+@click.option(
+    "-m",
+    "--manifest",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+)
+@click.option("--child", required=True)
+@click.option(
+    "--catalog",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+)
+@click.option("-o", "--output", required=True, type=click.Path(path_type=Path))
+def prepare_native(manifest, child, catalog, output):
+    """Write native TR candidates for one child from callable autosomal BED intervals."""
+    from .trio_tr_candidates import prepare
+
+    try:
+        count = prepare(json.loads(manifest.read_text()), child, catalog, output)
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(json.dumps({"sample": child, "records": count}))
 
 
 @cli.command("prepare-phase")
@@ -119,7 +144,7 @@ def prepare_phase_command(manifest, father_phased, mother_phased, output):
 @click.option(
     "--recompute-local",
     is_flag=True,
-    help="Regenerate local evidence from candidates and indexed TRGT inputs.",
+    help="Regenerate local evidence from native TR or indexed TRGT inputs.",
 )
 def run_command(manifest, output, workers, error_rate, recompute_local):
     """Review one family in a new output directory."""

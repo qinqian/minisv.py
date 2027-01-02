@@ -2,6 +2,7 @@
 
 Parent readability and veto-only searches for shared alleles are independent.
 """
+
 import hashlib
 import re
 from collections import Counter
@@ -15,6 +16,7 @@ from .trio_parent_placement import (
     check_parent_placements,
     pending_checks,
 )
+from .trio_repeat_alleles import molecule_id
 from .trio_vcf import bam_input_paths
 
 
@@ -204,6 +206,10 @@ def allele_readability(paths, reads, rate):
 
 def review_insertion(job):
     """Review a concrete reference insertion against both haplotypes per parent."""
+    return _review_insertion(job, None)
+
+
+def _review_insertion(job, window):
     call, reference, bams, haplotypes, rate, family_id = job
     chrom, pos0 = call["chrom"], call["pos0"]
     if not isinstance(pos0, int) or isinstance(pos0, bool) or pos0 < 0:
@@ -332,8 +338,10 @@ def review_insertion(job):
         check_parent_placements(result, bams, fasta, rate, raw, backgrounds)
     attempts = []
     # Intermediate windows can resolve haplotypes before spanning depth drops.
-    for flank in (200, 500, 1000, 2000, 3000, 4000, 5000):
-        pl, pr = anchor - flank, anchor + flank
+    flanks = (200, 500, 1000, 2000, 3000, 4000, 5000) if window is None else (window,)
+    for flank in flanks:
+        a, b = (flank, flank) if window is None else window
+        pl, pr = anchor - a, anchor + b
         if pl < 0 or pr > reference_length:
             break
         ppaths, origin = (
@@ -355,7 +363,14 @@ def review_insertion(job):
         attempt = dict(
             flank=flank,
             coverage=coverage,
-            depth={r: len(preads[r]) for r in ("F", "M")},
+            depth={
+                r: (
+                    len(preads[r])
+                    if window is None
+                    else len({molecule_id(read["name"]) for read in preads[r]})
+                )
+                for r in ("F", "M")
+            },
         )
         attempts.append(attempt)
         if min(attempt["depth"].values()) >= 10 and all(
@@ -382,8 +397,12 @@ def review_insertion(job):
     result["tier"] = (
         "HIGH_CONFIDENCE_CANDIDATE"
         if not flags
-        else "INSUFFICIENT_OR_CONFLICTING_EVIDENCE"
-        if any(f.startswith("PARENT_") or f == "PLOIDY_NOT_VALIDATED" for f in flags)
-        else "REVIEW_REQUIRED"
+        else (
+            "INSUFFICIENT_OR_CONFLICTING_EVIDENCE"
+            if any(
+                f.startswith("PARENT_") or f == "PLOIDY_NOT_VALIDATED" for f in flags
+            )
+            else "REVIEW_REQUIRED"
+        )
     )
     return result
