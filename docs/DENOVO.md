@@ -82,6 +82,9 @@ threshold for any precomputed C3 data.
   field retain the TRID coordinate convention (e.g. `chr1_300_400_demo`)
   or POS/END fallback. Regenerate old insertion candidates from the original
   signal if their TRID and POS/END do not recover the interval.
+  Read the original TRID from the local JSON. For names over 255 bytes,
+  MiniSV uses a `minisv-long-<sha256>.json` filename and reserves this
+  pattern to prevent collisions with literal IDs.
 - **C3:** supply four `parent_assemblies` FASTAs in paternal then maternal
   haplotype order and minimap2 2.31 with `--ds` support. Alternatively use
   a per-child `parent_paf` with its optional matching `parent_gsv`, or a

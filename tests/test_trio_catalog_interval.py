@@ -56,7 +56,10 @@ def test_indexed_read_recovery_near_right_edge(tmp_path):
     assert stats["recovered_by_full_scan"] == 0
 
 
-@pytest.mark.parametrize("trid", ["HTT", "chr1_300_400_demo"])
+@pytest.mark.parametrize(
+    "trid",
+    ["HTT", "chr1_300_400_demo", pytest.param("1-300-400-" + "CAG" * 195, id="long")],
+)
 def test_raw_trio_recompute_and_c3(tmp_path, monkeypatch, trid):
     monkeypatch.setattr(trio, "TRID", trid)
     inputs = tmp_path / "inputs"
@@ -105,12 +108,26 @@ def test_raw_trio_recompute_and_c3(tmp_path, monkeypatch, trid):
     manifest.write_text(json.dumps(config))
     dest = tmp_path / "review"
     run(manifest, dest, workers=1, recompute_local=True)
-    locus = json.loads(
-        (dest / "children" / "kid" / "local" / f"{trid}.json").read_text()
-    )
+    (path,) = (dest / "children" / "kid" / "local").glob("*.json")
+    locus = json.loads(path.read_text())
+    assert locus["trid"] == trid
     assert (locus["start"], locus["end"]) == (300, 400)
     (event,) = json.loads((dest / "c3_audit.json").read_text())
     assert event["overlapping_local_loci"] == [trid]
+
+
+def test_long_trid_filenames_keep_identity_and_path_validation():
+    from minisv.trio_local import local_filename
+
+    assert local_filename("a" * 250) == "a" * 250 + ".json"
+    long_id = "é" * 126
+    name = local_filename(long_id)
+    assert len(name.encode()) <= 255
+    assert name != local_filename(name[:-5])
+    assert name != local_filename(long_id + "x")
+    assert local_filename(long_id, "kid") != local_filename(long_id, "sib")
+    with pytest.raises(ValueError, match="Invalid file component"):
+        local_filename("../" + long_id)
 
 
 @pytest.mark.parametrize(
