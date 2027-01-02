@@ -1,7 +1,12 @@
 """Type-aware candidate normalization and explicit pending structural review."""
 
 
-from .trio_vcf import parse_info, staged_outputs, validate_output_paths
+from .trio_vcf import (
+    explicit_tr_interval,
+    parse_info,
+    staged_outputs,
+    validate_output_paths,
+)
 
 
 def normalize_record(fields, *, source=None):
@@ -22,6 +27,10 @@ def normalize_record(fields, *, source=None):
             )
         )
     info["SVTYPE"] = typ
+    try:
+        explicit_tr_interval(info, int(fields[1]) - 1)
+    except ValueError as exc:
+        raise ValueError(f"{source or 'VCF'}: record {fields[2]}: {exc}") from exc
     if typ == "TRA":
         # Preserve the original representation; a TRA alias alone does not
         # establish a valid paired BND junction or orientation.

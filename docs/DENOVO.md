@@ -73,8 +73,15 @@ threshold for any precomputed C3 data.
   `candidate_vcfs` (biallelic INS/DEL with SVTYPE, SVLEN and RNAMES; DEL may use END)
   and/or a TRGT-denovo `trgt_signal` TSV. Catalog loci require
   `trgt_directory` with indexed `SAMPLE.sorted.vcf.gz` and
-  `SAMPLE.spanning.sorted.bam` files. Keep the catalog bounds in TRID
-  (e.g. `chr1_300_400_demo`) or supply the catalog interval in POS and END.
+  `SAMPLE.spanning.sorted.bam` files. TRGT-denovo TSV coordinates are
+  zero-based and half-open. Generated candidates preserve them as the paired
+  integer INFO fields `MINISV_TR_START` and `MINISV_TR_END`. TRID may be an
+  arbitrary catalog identifier such as `HTT`. For [300, 400), POS is 301,
+  INS END is 301 and DEL END is 400. Both use the full repeat for local
+  genotyping, read extraction and C3 evidence. Older inputs without either
+  field retain the TRID coordinate convention (e.g. `chr1_300_400_demo`)
+  or POS/END fallback. Regenerate old insertion candidates from the original
+  signal if their TRID and POS/END do not recover the interval.
 - **C3:** supply four `parent_assemblies` FASTAs in paternal then maternal
   haplotype order and minimap2 2.31 with `--ds` support. Alternatively use
   a per-child `parent_paf` with its optional matching `parent_gsv`, or a

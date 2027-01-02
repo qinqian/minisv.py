@@ -13,6 +13,7 @@ from .trio_vcf import (
     bam_input_paths,
     decode_info_value,
     encode_info_value,
+    explicit_tr_interval,
     parse_info,
     read_names,
     staged_outputs,
@@ -96,11 +97,14 @@ def matches_interval(evidence, interval, flag, length, max_diff=50, ratio=0.6):
 
 
 def candidate_region(fields, info):
-    """VCF POS is one-based; TRID intervals are zero-based catalog coordinates."""
+    """Prefer the original half-open repeat span. Older VCFs may encode it in TRID."""
     trid = decode_info_value(info, "TRID")
     pos = int(fields[1]) - 1
     if pos < 0:
         raise ValueError("VCF POS must be positive")
+    interval = explicit_tr_interval(info, pos)
+    if interval is not None:
+        return interval
     match = re.fullmatch(re.escape(fields[0]) + r"_(\d+)_(\d+)(?:_.*)?", trid)
     if match:
         start, end = map(int, match.groups())
