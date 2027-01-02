@@ -109,7 +109,7 @@ def prepare_candidates(child, config, output):
                         raise ValueError(
                             f"{context}: biallelic record requires one integer SVLEN"
                         )
-                    fields, info, length, reason = normalize_record(fields)
+                    fields, info, length, reason = normalize_record(fields, source=path)
                     names = read_names(info)
                     structural = info["SVTYPE"] in ("INV", "DUP", "BND")
                     if (

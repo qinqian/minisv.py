@@ -1,5 +1,6 @@
 """Sequence comparisons for catalog-anchored trio loci; no truth-directed scoring."""
 import csv
+import hashlib
 import itertools
 import json
 import re
@@ -312,6 +313,17 @@ def file_component(value):
     return value
 
 
+def local_filename(trid, child=None):
+    """Keep long catalog IDs intact inside JSON but bound the filename in bytes."""
+    stem = file_component(trid)
+    if child is not None:
+        stem = f"{file_component(child)}.{stem}"
+    # Reserve the digest namespace so a literal TRID cannot alias a long one.
+    if len(stem.encode()) > 250 or re.fullmatch(r"minisv-long-[a-f0-9]{64}", stem):
+        stem = "minisv-long-" + hashlib.sha256(stem.encode()).hexdigest()
+    return f"{stem}.json"
+
+
 def validate_family(child, father, mother):
     names = [file_component(s) for s in (child, father, mother)]
     if len(set(names)) != 3:
@@ -344,7 +356,7 @@ def run_loci(directory, loci, output, bam_manifest=None):
         for row in _rows(loci, columns):
             child, father, mother, chrom, start, end, trid = (row[k] for k in columns)
             validate_family(child, father, mother)
-            path = stage / f"{child}.{file_component(trid)}.json"
+            path = stage / local_filename(trid, child)
             if path.exists():
                 raise ValueError(f"Duplicate locus output: {path.name}")
             start, end = int(start), int(end)

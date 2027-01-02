@@ -1,6 +1,7 @@
 """Shared VCF text encoding and output-path checks for trio candidates."""
 
 import os
+import re
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -20,6 +21,8 @@ def parse_info(raw, context):
         seen.add(key)
         if separator:
             info[key] = value
+        elif key in ("MINISV_TR_START", "MINISV_TR_END"):
+            raise ValueError(f"{context}: {key} requires an integer")
     return info
 
 
@@ -31,6 +34,23 @@ def encode_info_value(value):
 def decode_info_value(info, key):
     value = info.get(key, "")
     return unquote(value) if info.get("MINISV_INFO_ENCODING") == "percent" else value
+
+
+def explicit_tr_interval(info, pos):
+    """Validate the catalog span separately from the event END (pos is zero-based)."""
+    if "MINISV_TR_START" not in info and "MINISV_TR_END" not in info:
+        return None
+    trid = decode_info_value(info, "TRID")
+    bounds = [info.get(key, "") for key in ("MINISV_TR_START", "MINISV_TR_END")]
+    if not trid.strip() or not all(re.fullmatch(r"[0-9]+", v) for v in bounds):
+        raise ValueError("Expected TRID and both integer catalog bounds")
+    start, end = map(int, bounds)
+    if not 0 <= start < end <= 2**31 - 1 or start != pos:
+        raise ValueError(f"Invalid catalog interval or POS for {trid}")
+    expected = {"INS": pos + 1, "DEL": end}.get(info.get("SVTYPE"))
+    if expected is None or info.get("END") != str(expected):
+        raise ValueError(f"Inconsistent SVTYPE or END for {trid}")
+    return start, end
 
 
 def read_names(info):

@@ -16,7 +16,12 @@ from .trio_c3_only import group_calls, indexed_fasta, review_deletion
 from .trio_finalize import catalog_interval, classify
 from .trio_finalize import run as finalize
 from .trio_io import combine_parents, compressed_writer, extract_candidate_reads
-from .trio_local import compare_locus, file_component, full_read_evidence
+from .trio_local import (
+    compare_locus,
+    file_component,
+    full_read_evidence,
+    local_filename,
+)
 from .trio_locus import candidate_region, filter_locus
 from .trio_origin_review import ROUTE
 from .trio_prepare import prepare_candidates
@@ -672,7 +677,7 @@ def _prepare_family(config, out, workers, recompute):
             elif not config.get("trgt_directory"):
                 raise ValueError("Catalog loci require trgt_directory or a local cache")
             for trid, coords in loci.items():
-                path = local / f"{trid}.json"
+                path = local / local_filename(trid)
                 caches[sample, trid] = path
                 jobs.append(
                     (

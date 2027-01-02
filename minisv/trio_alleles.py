@@ -101,7 +101,7 @@ def build_candidates(signal, spanning_bam, output, audit, minimum=50, indexed=Fa
             if not hypotheses:
                 continue
             start, end = int(row["start"]), int(row["end"])
-            if start < 0 or end <= start:
+            if not 0 <= start < end <= 2**31 - 1:
                 raise ValueError(f"{row['trid']}: invalid catalog interval")
             locus = (row["chrom"], start, end)
             if (
@@ -148,7 +148,14 @@ def build_candidates(signal, spanning_bam, output, audit, minimum=50, indexed=Fa
             for name, number, typ, desc in [
                 ("SVTYPE", "1", "String", "Parent-relative hypothesis type"),
                 ("SVLEN", "1", "Integer", "Child minus parental allele length"),
-                ("END", "1", "Integer", "Catalog interval end"),
+                ("END", "1", "Integer", "POS for INS, catalog end for DEL"),
+                (
+                    "MINISV_TR_START",
+                    "1",
+                    "Integer",
+                    "Zero-based inclusive catalog start",
+                ),
+                ("MINISV_TR_END", "1", "Integer", "Zero-based exclusive catalog end"),
                 ("TRID", "1", "String", "Percent-encoded repeat catalog identifier"),
                 (
                     "RNAMES",
@@ -173,6 +180,7 @@ def build_candidates(signal, spanning_bam, output, audit, minimum=50, indexed=Fa
             out.write("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
             count = 0
             for key, (row, hypotheses, names) in sorted(candidates.items()):
+                chrom, start, stop = loci_by_id[key[0]]
                 for hyp in hypotheses:
                     count += 1
                     sid = f"TRGT.ALDELTA.{count}"
@@ -181,6 +189,9 @@ def build_candidates(signal, spanning_bam, output, audit, minimum=50, indexed=Fa
                             dict(
                                 id=sid,
                                 trid=key[0],
+                                chrom=chrom,
+                                start=start,
+                                end=stop,
                                 **hyp,
                                 reads=len(names),
                                 status="CANDIDATE" if names else "NO_READS",
@@ -191,13 +202,14 @@ def build_candidates(signal, spanning_bam, output, audit, minimum=50, indexed=Fa
                     if not names:
                         continue
                     typ = "INS" if hyp["delta"] > 0 else "DEL"
-                    pos = int(row["start"]) + 1
-                    end = pos if typ == "INS" else int(row["end"])
+                    pos = start + 1
+                    end = pos if typ == "INS" else stop
                     encoded_names = ",".join(
                         encode_info_value(name) for name in sorted(names)
                     )
                     info = (
                         f"SVTYPE={typ};SVLEN={hyp['delta']};END={end};TRID={encode_info_value(key[0])};"
+                        f"MINISV_TR_START={start};MINISV_TR_END={stop};"
                         f"RNAMES={encoded_names};SUPPORT={len(names)};"
                         f"DELTA_BASIS=PARENT_ALLELE;PARENT_ALLELE={hyp['parent']}:{hyp['parent_index']};"
                         f"ORIGIN_RESOLVED={int(hyp['origin_resolved'])};MINISV_INFO_ENCODING=percent"
