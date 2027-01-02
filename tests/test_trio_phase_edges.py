@@ -6,6 +6,7 @@ import pysam
 import pytest
 
 from minisv.trio_parent_phase import prepare_phase
+from minisv.trio_pipeline import run
 from tests.test_trio_parent_phase import family
 
 
@@ -16,6 +17,49 @@ def rewrite(path, change):
     with pysam.AlignmentFile(path, "wb", header=header) as out:
         for r in reads:
             out.write(r)
+
+
+@pytest.mark.parametrize(
+    "phase_sets",
+    [
+        pytest.param([2**31 - 1] * 12, id="int32-max"),
+        pytest.param([2**31] * 12, id="uint32-high-bit"),
+        pytest.param([2**32 - 1] * 12, id="uint32-max"),
+        pytest.param([100] * 2 + [2**31] * 10, id="mixed"),
+    ],
+)
+def test_unsigned_phase_set_transfer(tmp_path, phase_sets):
+    manifest, donor, _ = family(tmp_path)
+
+    def change(rows, header):
+        for read, ps in zip(rows, phase_sets, strict=True):
+            read.set_tag("PS", ps, value_type="I")
+
+    rewrite(donor, change)
+    pysam.index(str(donor))
+
+    def pairs(path):
+        with pysam.AlignmentFile(path, require_index=True) as bam:
+            return [
+                (r.query_name, r.get_tag("HP"), r.get_tag("PS"))
+                for r in bam.fetch("chr1")
+            ]
+
+    expected = pairs(donor)
+    assert [ps for _, _, ps in expected] == phase_sets
+    out = tmp_path / "phase"
+    report = prepare_phase(manifest, out, donor)
+    assert report["parents"]["father"]["counts"]["tagged"] == len(expected)
+    assert pairs(out / "father.bam") == expected
+
+    config = json.loads(manifest.read_text())
+    config["father"]["bam"] = str(donor)
+    direct_manifest = tmp_path / "direct.json"
+    direct_manifest.write_text(json.dumps(config))
+    direct = run(direct_manifest, tmp_path / "direct", workers=1, recompute_local=True)
+    copied = run(out / "family.json", tmp_path / "copied", workers=1)
+    assert direct["origin_promotions"] == copied["origin_promotions"] == 1
+    assert direct["tiers"] == copied["tiers"] == {"HIGH_CONFIDENCE_CANDIDATE": 1}
 
 
 @pytest.mark.parametrize(
