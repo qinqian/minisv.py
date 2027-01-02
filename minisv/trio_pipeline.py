@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import time
 from collections import Counter
+from functools import partial
 from pathlib import Path
 
 import pysam
@@ -24,6 +25,7 @@ from .trio_review import assign_tiers, review
 from .trio_types import partition_for_review
 from .trio_vcf import (
     decode_info_value,
+    parse_info,
     read_names,
     staged_outputs,
     validate_output_paths,
@@ -48,7 +50,7 @@ def read_records(path):
                 raise ValueError(f"Malformed VCF row in {path}")
             if fields[6] not in ("PASS", "."):
                 continue
-            info = dict(x.split("=", 1) for x in fields[7].split(";") if "=" in x)
+            info = parse_info(fields[7], f"{path}: record {fields[2]}")
             yield fields, info
 
 
@@ -195,7 +197,10 @@ def review_c3_only(c3, config, children, rate, workers, out, local=()):
         for (sample, _chrom, _pos, _length), calls in groups.items()
     ]
     with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as pool:
-        reviewed = list(pool.map(review_deletion, jobs))
+        deletion_reviewer = partial(
+            review_deletion, equivalent_junctions=config.get("c3_equivalence") is True
+        )
+        reviewed = list(pool.map(deletion_reviewer, jobs))
         if any(r["type"] == "INS" for r in c3):
             insertions = [
                 r
@@ -220,7 +225,18 @@ def review_c3_only(c3, config, children, rate, workers, out, local=()):
             linked = [
                 [e for e in local if e["chrom"] == call["chrom"]] for call in insertions
             ]
-            reviews = pool.map(review_f05, ins_jobs, linked)
+            if config.get("multipath_catalog"):
+                from .trio_multipath import family_insertions, review_mp
+
+                reviewer = partial(
+                    review_mp,
+                    catalog_path=config["multipath_catalog"],
+                    root=str(out / "phased_paths"),
+                    sites=family_insertions(insertions) if len(children) > 1 else None,
+                )
+            else:
+                reviewer = review_f05
+            reviews = pool.map(reviewer, ins_jobs, linked)
             reviewed.extend(_unique_insertions(insertions, reviews))
     _write_rows(out / "c3_only_reviewed.jsonl", reviewed)
     return reviewed
@@ -333,11 +349,51 @@ def _align_c3(child, config, out, threads, vcf):
         str(out / "locus_C3.audit.tsv"),
         min_count=3,
         paf=paf,
+        equivalence=config if config.get("c3_equivalence") is True else None,
     )
     return str(selected)
 
 
-def c3_events(sample, vcf, local_paths):
+def _reaches_locus(row, intervals, fa):
+    """An insertion slides one base while the next reference base matches
+    the rotating insertion. Only the nearest boundary on each side matters.
+    Cuts include both ends of a half-open interval of bases.
+    """
+    ref, alt = row["ref"].upper(), row["alt"].upper()
+    cut = row["pos0"] + len(ref)
+    ins = alt[len(ref) :]
+    if not ref or not alt.startswith(ref) or not ins or set(alt) - set("ACGT"):
+        return False
+    left = right = None
+    for start, end in intervals:
+        if start <= cut <= end:
+            return True
+        if end < cut and (left is None or end > left):
+            left = end
+        if start > cut and (right is None or start < right):
+            right = start
+    chrom = row["chrom"]
+    if chrom not in fa.references or cut > fa.get_reference_length(chrom):
+        return False
+    for stop, step in ((left, -1), (right, 1)):
+        if stop is None:
+            continue
+        pos = cut
+        while pos != stop:
+            n = min(4096, abs(stop - pos))
+            lo = pos if step == 1 else pos - n
+            bases = fa.fetch(chrom, lo, lo + n).upper()
+            shift = (lo - cut) % len(ins)
+            expected = (ins * (1 + (shift + n) // len(ins)))[shift : shift + n]
+            if bases != expected:
+                break
+            pos += step * n
+        if pos == stop:
+            return True
+    return False
+
+
+def c3_events(sample, vcf, local_paths, *, retry_reference=None):
     """Exact representation dedup; local sequence events receive final dedup."""
     catalog = []
     for path in local_paths:
@@ -388,6 +444,21 @@ def c3_events(sample, vcf, local_paths):
                 status="C3_ONLY_NOT_FINAL_CONFIDENCE",
             )
         )
+    # Preserve existing evidence links. An equivalent cut vetoes only a retry.
+    if retry_reference and catalog:
+        intervals = {}
+        for chrom, start, end, _ in catalog:
+            intervals.setdefault(chrom, []).append((start, end))
+        with indexed_fasta(retry_reference) as fa:
+            for row in rows:
+                if (
+                    row["type"] == "INS"
+                    and row["basis"] == "REFERENCE"
+                    and row["length"] >= 50
+                    and not row["overlapping_local_loci"]
+                    and _reaches_locus(row, intervals.get(row["chrom"], ()), fa)
+                ):
+                    row["retry_local_overlap"] = True
     return rows
 
 
@@ -402,6 +473,8 @@ def _candidates(child):
 
 def validate(config, recompute_local=False, *, structural_only=False):
     """Validate the same inputs for check and run, before starting any alignment."""
+    if not isinstance(config.get("c3_equivalence", False), bool):
+        raise ValueError("c3_equivalence must be a boolean")
     minimum = config.get("minimum_variant_length", 50)
     if isinstance(minimum, bool) or not isinstance(minimum, int) or minimum < 30:
         raise ValueError("minimum_variant_length must be an integer >= 30")
@@ -447,6 +520,19 @@ def validate(config, recompute_local=False, *, structural_only=False):
                 raise ValueError("candidate_vcfs must be a list")
         return
     paths = config.get("parent_haplotype_alignments")
+    if "multipath_catalog" in config:
+        from .trio_anchors import load_catalog
+        from .trio_repeat_alleles import Hold
+
+        catalog = config["multipath_catalog"]
+        if not isinstance(catalog, str) or not catalog or not Path(catalog).is_file():
+            raise ValueError("multipath_catalog requires a readable file path")
+        try:
+            load_catalog(catalog, config["reference"])
+        except Hold as exc:
+            raise ValueError(f"multipath_catalog {catalog}: {exc}") from exc
+        if not paths:
+            raise ValueError("multipath_catalog requires parental haplotype alignments")
     if paths:
         if set(paths) != {"F0", "F1", "M0", "M1"}:
             raise ValueError("Expected F0, F1, M0, M1 parental paths")
@@ -496,6 +582,8 @@ def validate(config, recompute_local=False, *, structural_only=False):
             continue
         if not _candidates(child):
             raise ValueError("C3 VCF or candidate VCF is required")
+        if config.get("c3_equivalence") and not paths:
+            raise ValueError("c3_equivalence requires parental haplotype alignments")
         if not child.get("parent_paf"):
             if child.get("parent_gsv"):
                 raise ValueError("parent_gsv requires its matching parent_paf")
@@ -517,6 +605,13 @@ def validate(config, recompute_local=False, *, structural_only=False):
                 raise ValueError("Four parental haplotype FASTAs required")
             for path in haps:
                 _file(path)
+            if config.get("c3_equivalence") and any(
+                not Path(path).samefile(paths[key]["fasta"])
+                for path, key in zip(haps, ("F0", "F1", "M0", "M1"), strict=True)
+            ):
+                raise ValueError(
+                    "c3_equivalence requires the same ordered parental FASTAs"
+                )
             if not shutil.which(config.get("minimap2", "minimap2")):
                 raise ValueError("minimap2 executable not found")
 
@@ -602,7 +697,8 @@ def _prepare_family(config, out, workers, recompute):
         folder.mkdir()
         selected = run_c3(child, config, folder, workers)
         paths = [p for (s, _), p in caches.items() if s == sample]
-        c3.extend(c3_events(sample, selected, paths))
+        retry_ref = config["reference"] if config.get("multipath_catalog") else None
+        c3.extend(c3_events(sample, selected, paths, retry_reference=retry_ref))
     (out / "c3_audit.json").write_text(json.dumps(c3))
     fm = dict(samples=samples, c3_audit=str(out / "c3_audit.json"))
     (out / "finalize_manifest.json").write_text(json.dumps(fm, indent=2))

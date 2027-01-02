@@ -16,6 +16,7 @@ from .trio_parent_placement import (
     project_sequence,
     unique_reads,
 )
+from .trio_phase_tags import phase_pair
 
 
 def indexed_fasta(path):
@@ -64,9 +65,9 @@ def spanning_reads(bam, chrom, left, right, *, junction=None):
         if junction is not None:
             inner = query_interval(read, *junction, 0)
             row["junction"] = project_sequence(read, inner) if inner else ""
-            for tag in ("HP", "PS"):
-                if read.has_tag(tag):
-                    row[tag] = read.get_tag(tag)
+            pair = phase_pair(read)
+            if pair:
+                row["HP"], row["PS"] = pair
         rows.append(row)
     return rows
 
@@ -194,7 +195,7 @@ def _distinct_child_evidence(alt_reads, alt, other):
     return unique
 
 
-def review_deletion(job):
+def review_deletion(job, *, equivalent_junctions=False):
     """Compare one exact C3 interval to reference and deletion templates."""
     calls, reference, bams, rate, family_id = job
     calls = list(calls)
@@ -358,6 +359,10 @@ def review_deletion(job):
         flags.append("SINGLE_STRAND_SUPPORT")
     if chrom.removeprefix("chr") not in {str(i) for i in range(1, 23)}:
         flags.append("PLOIDY_NOT_VALIDATED")
+    if not flags and equivalent_junctions:
+        from .trio_equivalence import check_equivalent_parents
+
+        check_equivalent_parents(result, reference, bams, rate)
     result["audit_flags"] = sorted(set(flags))
     if not flags:
         result["tier"] = "HIGH_CONFIDENCE_CANDIDATE"

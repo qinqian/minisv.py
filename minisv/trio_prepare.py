@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .trio_alleles import build_candidates
 from .trio_types import normalize_record
-from .trio_vcf import bam_input_paths, read_names, validate_output_paths
+from .trio_vcf import bam_input_paths, parse_info, read_names, validate_output_paths
 
 
 def open_text(path):
@@ -98,11 +98,7 @@ def prepare_candidates(child, config, output):
                         raise ValueError(
                             f"{context}: expected at least eight VCF columns"
                         )
-                    info = dict(
-                        item.split("=", 1)
-                        for item in fields[7].split(";")
-                        if "=" in item
-                    )
+                    info = parse_info(fields[7], context)
                     if fields[6] in ("PASS", ".") and (
                         "," in fields[4]
                         or (

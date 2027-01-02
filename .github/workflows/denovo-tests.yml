@@ -23,6 +23,7 @@ jobs:
           minisv/trio_*.py tests/test_trio_*.py tests/test_trgt_hypotheses.py
           docs/DENOVO_FEATURES.md .github/scripts/check_regressions.py
           docs/DENOVO.md minisv/denovo_cli.py minisv/__main__.py
+          scripts/build_anchors.py scripts/count_anchors.cpp
           docs/STRUCTURAL.md tests/test_sv_type_retention.py
           tests/test_denovo_cli.py tests/test_minimum_variant_length.py
   unit:

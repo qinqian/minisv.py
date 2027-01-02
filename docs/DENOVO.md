@@ -128,6 +128,36 @@ preserve the evidence for special review routes. `summary.json` counts
 reviewed records, not benchmark loci. `provenance.json` records the manifest
 and module hashes.
 
+## Optional site view
+
+For one completed family run, group high-confidence INS and DEL records
+for display. Use the same indexed FASTA as the review and a new output path.
+
+```bash
+python -m minisv.trio_site_report results/run1/all_reviewed.jsonl ref.fa sites.jsonl --dataset run1
+```
+
+The command leaves the original tiers, support counts and exports unchanged.
+Each eligible input appears once in `source_records`. The output contains
+the same sensitive sequences and read names as the input.
+
+Records must agree on family, child, contig, exact start and direction.
+A pair needs at least three shared independent child molecules. Local calls
+must share a TR interval, child model, sequence and molecule set. Reference
+insertions need matching 200 bp flanks and equal molecule sets within that
+branch. A cross-branch link needs more than half of the smaller set in common.
+For pairs involving a reference insertion, the edit distance on a common
+reference span must be at most 8% of the smaller change. Reference deletions
+stay separate. If a connected group lacks even one pairwise link, all its
+members stay separate with `AMBIGUOUS_LINK`.
+
+Only local alternatives can span both 30–49 bp and 50–50,000 bp bands.
+`representative_by_band` gives one record ID per band in stable order
+(basis, absolute length, event ID). Records outside those bands stay separate.
+A representative selects a display row only. Inspect `source_records` for
+all alternatives and use `origin_ambiguous` and `length_ambiguous` for local
+uncertainty. Site IDs depend on the dataset label and group membership.
+
 ## Synthetic indexed example
 
 From a source checkout with the package installed:
@@ -140,3 +170,85 @@ python -m pytest -q tests/test_trio_pipeline.py tests/test_denovo_cli.py tests/t
 
 The example emits one 50 bp parent-relative insertion. The integration
 tests also realign synthetic reads with minimap2 at 30, 50 and 60 bp.
+
+### Independent evidence in family review
+
+These checks also run with the optional assembly checks disabled.
+
+* One alignment supplies at most one unambiguous HP/PS pair. A duplicated
+  tag cannot supply a missing haplotype. The two-molecule threshold per
+  parental haplotype in both windows still applies to unresolved-origin
+  promotion only.
+* C3 expects biallelic indels with a single nonzero integer `SVLEN` and
+  distinct INFO keys. It excludes MAPQ 255 and competing spanning primary
+  alignments of the same PacBio molecule, even when a CCS/subread alias is
+  missing from the caller list or below the quality cutoff. Internal soft
+  clips, hard clips and alignments extending past the contig cannot vote.
+* In local and C3-only review, `NONINDEPENDENT_MOLECULES` prevents aliases
+  from establishing independent depth. Child support in the local tier
+  check must include both strands and agree with the distinct molecule
+  names. A missing parental sequence or duplicate primary in the short
+  junction check leaves an unresolved observation.
+
+### Optional C3 deletion check
+
+Set `"c3_equivalence": true` in the family manifest. The default is false.
+For fresh C3, provide `parent_haplotype_alignments` for F0, F1, M0 and M1.
+Use indexed FASTAs and primary PAF alignments to the same reference with
+a single `cs:Z` tag. When generating alignments, list the same FASTAs in
+`parent_assemblies` in that order. The child-to-parent GSV must identify
+the parental contig and give the homologous sequence and query offsets.
+
+For ordinary autosomal reference deletions of at least 30 bp, both
+breakpoint representations must produce the same sequence on the
+reference and the projected parental contig. The projection must agree
+at both outer anchors and at both ends of the ambiguous interval.
+Verification needs at least three independent child molecules, both
+strands and 200 bp anchors. The configured minimum count still applies.
+A prior pass that depends on unresolved long homology can be held.
+Inspect `route`, `original_matches` and `sequence_check` in
+`locus_C3.audit.tsv`. The VCF preserves the original caller fields.
+
+A supplied `c3_vcf` skips generation and cannot recover missing calls.
+The final deletion reviewer still checks equivalent parental junctions
+when this option is on. Before assigning high confidence it checks the
+50 bp and 200 bp windows at alternative cuts. Matches are vetoes only.
+See `parent_placement_check` for `equivalent_matches` and the zero-based
+cut coordinates. An equivalent range that reaches the edge of the
+200 bp template remains unresolved. Passing C3 alone cannot grant high
+confidence.
+
+### Optional parent-path check for reference insertions
+
+Only ordinary autosomal reference insertions of at least 50 bp held
+solely for unresolved parental paths at rate 0.08 are eligible. Linked
+or overlapping local events block a retry. This check is independent of
+`c3_equivalence`. Omit `multipath_catalog` to leave it disabled.
+
+From a source checkout with MiniSV installed and a C++17 compiler, build
+a catalog on the same uncompressed FASTA used for review. Supply one or
+more candidate VCFs or previous `c3_audit.json` files.
+
+```sh
+c++ -O3 -std=c++17 scripts/count_anchors.cpp -o count-anchors
+python scripts/build_anchors.py --counter ./count-anchors ref.fa anchors.json calls.vcf.gz
+```
+
+Set `multipath_catalog` to the absolute path of the new JSON file. The
+counter scans both orientations of the entire reference for candidate
+31-mers. Rebuild after changing the FASTA, its index or the set of sites.
+Use a new output path. The review checks the FASTA path, size, modification
+time and SHA-256 digests of the FASTA, FAI and counts. Older experimental
+catalogs without these digests must be rebuilt. Use trusted inputs.
+
+For an ambiguous parent the 1 kb core on each side must agree across
+paths. Two different 6 kb flanking paths need separate sequence markers
+and support in one phase set. Each haplotype needs three molecules and
+both orientations, with at least ten across the pair. Marker offsets
+must agree within 2% of the distance from the cut. The original insertion
+review runs again on the selected PAF rows. A shared sibling insertion,
+a matching parental junction at any equivalent cut or an inconclusive
+junction check prevents promotion. Three independent child molecules
+in both orientations must span both exact junctions on one background
+within a single C3 record. See `path_resolution` for the previous
+decision, phase evidence, selected source and matching molecule names.

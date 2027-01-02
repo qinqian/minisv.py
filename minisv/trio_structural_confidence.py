@@ -7,6 +7,7 @@ import pysam
 from .trio_parent_topology import complete_junctions
 from .trio_parent_topology import evidence as split_evidence
 from .trio_parent_topology import review_parent_topology
+from .trio_phase_tags import phase_pair
 from .trio_repeat_alleles import molecule_id
 from .trio_structural import reciprocal_mates
 
@@ -43,18 +44,17 @@ def parent_haplotypes(bam, endpoint, allowed_names):
                 or read.is_qcfail
                 or not 20 <= read.mapping_quality < 255
                 or not read.query_sequence
-                or not read.has_tag("HP")
-                or not read.has_tag("PS")
             ):
                 continue
             # Require the reference allele to be aligned continuously through
             # the junction; a reference motif elsewhere in the read is insufficient.
             if not spans_context(read, boundary - 200, boundary + 200):
                 continue
-            hp = read.get_tag("HP")
-            ps = read.get_tag("PS")
-            if isinstance(hp, int) and hp in (1, 2) and isinstance(ps, int) and ps >= 0:
-                groups[str(ps)][hp].add(read.query_name)
+            pair = phase_pair(read)
+            if pair is None:
+                continue
+            hp, ps = pair
+            groups[str(ps)][hp].add(read.query_name)
     for data in groups.values():
         ambiguous = data[1] & data[2]
         for names in data.values():

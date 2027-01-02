@@ -13,6 +13,7 @@ import edlib
 import pysam
 
 from .trio_locus import query_interval
+from .trio_phase_tags import phase_pair
 
 
 @contextmanager
@@ -72,13 +73,14 @@ def full_read_evidence(bam, chrom, start, end, models, min_mapq=20, *, sample=No
                 for key, value in models.items()
             }
             best = min(distances.values())
+            hp, ps = phase_pair(read) or (None, None)
             rows.append(
                 dict(
                     name=read.query_name,
                     length=len(seq),
                     reverse=read.is_reverse,
-                    hp=read.get_tag("HP") if read.has_tag("HP") else None,
-                    ps=read.get_tag("PS") if read.has_tag("PS") else None,
+                    hp=hp,
+                    ps=ps,
                     mapq=read.mapping_quality,
                     best_distance=best,
                     best_models=[k for k, v in distances.items() if v == best],
