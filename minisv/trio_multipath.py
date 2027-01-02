@@ -414,6 +414,7 @@ def review_mp(job, local, catalog_path, root, *, sites=None):
         or original["delta"] < 50
         or job[0].get("compatible_local_event_ids")
         or job[0].get("overlapping_local_loci")
+        or job[0].get("retry_local_overlap")
         or job[0].get("same_sequence_siblings")
         or not _reference_sources(job[0])
         or job[0].get("audit_flags")

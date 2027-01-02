@@ -25,6 +25,7 @@ from .trio_review import assign_tiers, review
 from .trio_types import partition_for_review
 from .trio_vcf import (
     decode_info_value,
+    parse_info,
     read_names,
     staged_outputs,
     validate_output_paths,
@@ -49,7 +50,7 @@ def read_records(path):
                 raise ValueError(f"Malformed VCF row in {path}")
             if fields[6] not in ("PASS", "."):
                 continue
-            info = dict(x.split("=", 1) for x in fields[7].split(";") if "=" in x)
+            info = parse_info(fields[7], f"{path}: record {fields[2]}")
             yield fields, info
 
 
@@ -353,7 +354,46 @@ def _align_c3(child, config, out, threads, vcf):
     return str(selected)
 
 
-def c3_events(sample, vcf, local_paths):
+def _reaches_locus(row, intervals, fa):
+    """An insertion slides one base while the next reference base matches
+    the rotating insertion. Only the nearest boundary on each side matters.
+    Cuts include both ends of a half-open interval of bases.
+    """
+    ref, alt = row["ref"].upper(), row["alt"].upper()
+    cut = row["pos0"] + len(ref)
+    ins = alt[len(ref) :]
+    if not ref or not alt.startswith(ref) or not ins or set(alt) - set("ACGT"):
+        return False
+    left = right = None
+    for start, end in intervals:
+        if start <= cut <= end:
+            return True
+        if end < cut and (left is None or end > left):
+            left = end
+        if start > cut and (right is None or start < right):
+            right = start
+    chrom = row["chrom"]
+    if chrom not in fa.references or cut > fa.get_reference_length(chrom):
+        return False
+    for stop, step in ((left, -1), (right, 1)):
+        if stop is None:
+            continue
+        pos = cut
+        while pos != stop:
+            n = min(4096, abs(stop - pos))
+            lo = pos if step == 1 else pos - n
+            bases = fa.fetch(chrom, lo, lo + n).upper()
+            shift = (lo - cut) % len(ins)
+            expected = (ins * (1 + (shift + n) // len(ins)))[shift : shift + n]
+            if bases != expected:
+                break
+            pos += step * n
+        if pos == stop:
+            return True
+    return False
+
+
+def c3_events(sample, vcf, local_paths, *, retry_reference=None):
     """Exact representation dedup; local sequence events receive final dedup."""
     catalog = []
     for path in local_paths:
@@ -404,6 +444,21 @@ def c3_events(sample, vcf, local_paths):
                 status="C3_ONLY_NOT_FINAL_CONFIDENCE",
             )
         )
+    # Preserve existing evidence links. An equivalent cut vetoes only a retry.
+    if retry_reference and catalog:
+        intervals = {}
+        for chrom, start, end, _ in catalog:
+            intervals.setdefault(chrom, []).append((start, end))
+        with indexed_fasta(retry_reference) as fa:
+            for row in rows:
+                if (
+                    row["type"] == "INS"
+                    and row["basis"] == "REFERENCE"
+                    and row["length"] >= 50
+                    and not row["overlapping_local_loci"]
+                    and _reaches_locus(row, intervals.get(row["chrom"], ()), fa)
+                ):
+                    row["retry_local_overlap"] = True
     return rows
 
 
@@ -642,7 +697,8 @@ def _prepare_family(config, out, workers, recompute):
         folder.mkdir()
         selected = run_c3(child, config, folder, workers)
         paths = [p for (s, _), p in caches.items() if s == sample]
-        c3.extend(c3_events(sample, selected, paths))
+        retry_ref = config["reference"] if config.get("multipath_catalog") else None
+        c3.extend(c3_events(sample, selected, paths, retry_reference=retry_ref))
     (out / "c3_audit.json").write_text(json.dumps(c3))
     fm = dict(samples=samples, c3_audit=str(out / "c3_audit.json"))
     (out / "finalize_manifest.json").write_text(json.dumps(fm, indent=2))

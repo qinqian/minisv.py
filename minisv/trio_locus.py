@@ -13,6 +13,7 @@ from .trio_vcf import (
     bam_input_paths,
     decode_info_value,
     encode_info_value,
+    parse_info,
     read_names,
     staged_outputs,
     validate_output_paths,
@@ -184,11 +185,8 @@ def filter_locus(
             fields = line.rstrip().split("\t")
             if len(fields) < 8:
                 raise ValueError(f"{vcf}: malformed VCF row")
-            pairs = [x.split("=", 1) for x in fields[7].split(";") if "=" in x]
-            info = dict(pairs)
             context = f"{vcf}: record {fields[2]}"
-            if len(pairs) != len(info):
-                raise ValueError(f"{context}: duplicate INFO field")
+            info = parse_info(fields[7], context)
             if info.get("SVTYPE") in ("DEL", "INS", "INV", "DUP"):
                 raw = info.get("SVLEN", "")
                 if (

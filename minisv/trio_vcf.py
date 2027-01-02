@@ -7,6 +7,22 @@ from tempfile import TemporaryDirectory
 from urllib.parse import quote, unquote
 
 
+def parse_info(raw, context):
+    """Validate every key, including flag-only tags, before normalization."""
+    seen = set()
+    info = {}
+    for item in raw.split(";"):
+        if item in ("", "."):
+            continue
+        key, separator, value = item.partition("=")
+        if key in seen:
+            raise ValueError(f"{context}: duplicate INFO field {key}")
+        seen.add(key)
+        if separator:
+            info[key] = value
+    return info
+
+
 def encode_info_value(value):
     """Escape one INFO string, including commas inside a molecule name."""
     return quote(value, safe="/._-:")

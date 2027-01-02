@@ -144,7 +144,9 @@ def test_build_and_bind_catalog(tmp_path):
         reference_keys(str(ref), catalog, "chr1", 7000)
 
 
-def insertion_case(root, *, role="M", flank=0, control="shared", phase="valid"):
+def insertion_case(
+    root, *, role="M", flank=0, control="shared", phase="valid", motif=None
+):
     """Two long parental paths differing by two SNPs outside the common core."""
     rng = random.Random(513)
 
@@ -154,6 +156,9 @@ def insertion_case(root, *, role="M", flank=0, control="shared", phase="valid"):
     x = 7000
     ins = "T" + dna(58) + "C"
     seq = dna(x - 1) + "A" + ins + "A" + dna(14000 - x - 61)
+    if motif:
+        ins = motif * 3
+        seq = seq[:x] + motif * 4 + seq[x + 80 :]
 
     def change(c):
         return "A" if c != "A" else "C"
@@ -221,6 +226,10 @@ def insertion_case(root, *, role="M", flank=0, control="shared", phase="valid"):
                         + s[8616:]
                     )
                 read.cigarstring = "7000M60I7000M" if expanded else "14000M"
+                if motif and expanded:
+                    read.cigarstring = "7040M60I6960M"
+                if motif and (sample == "M" or (sample == "C" and not expanded)):
+                    s = s[:7065] + "G" * 10 + s[7075:]
                 read.query_sequence = seq[:x] + ins + seq[x:] if expanded else s
                 bam.write(read)
             if sample == role and flank:
