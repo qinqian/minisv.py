@@ -4,11 +4,11 @@
 def phase_pair(read):
     if not (read.has_tag("HP") and read.has_tag("PS")):
         return None
-    tags = [(k, v) for k, v in read.get_tags() if k in ("HP", "PS")]
-    if len(tags) != 2:
+    if sum(k in ("HP", "PS") for k, _ in read.get_tags()) != 2:
         return None
-    pair = dict(tags)
-    hp, ps = pair["HP"], pair["PS"]
+    # pysam 0.22.1 can decode unsigned BAM integers as signed in get_tags().
+    hp = read.get_tag("HP")
+    ps = read.get_tag("PS")
     if (
         not isinstance(hp, int)
         or isinstance(hp, bool)
